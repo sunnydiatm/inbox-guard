@@ -22,6 +22,21 @@ REST = "Subject: Hello\r\n\r\nText"
         "<@example.org,@example.com:eve@example.net>",
         # Malformed: a stray mark after the address makes the reader lose it.
         '<"eve"@example.net> (',
+        '"eve" @example.net',
+        '"\\eve"(x) @ example . net',
+        "<eve@example.net\x00>",
+        "eve@example.net>",
+        '"eve@example.net>"',
+        'eve@example.net""" ',
+        "\\(eve@example.net",
+        "eve@example.net.",
+        "eve@example.net <>",
+        "eve@example.net <>, Bo <bo@example.org>",
+        "Mr. eve@example.net",
+        "Bo <bo@example.org, eve@example.net",
+        'bo@example.org "<eve@example.net>',
+        'Eve" <eve@example.net>',
+        "\\eve@example.net",
     ],
 )
 def test_a_blocked_sender_cannot_hide_in_an_oddly_written_address(value):
@@ -36,9 +51,30 @@ def test_a_blocked_sender_cannot_hide_behind_a_bare_carriage_return():
     assert decision is not None and decision.verdict is Verdict.FILTER
 
 
-def test_a_stray_mark_does_not_turn_a_quoted_name_into_a_blocked_sender():
-    # The sender is the list. The blocked address is only in its quoted name.
-    raw = f'From: "{EVE}, List" <list@example.org> (x\r\n{REST}'.encode()
+@pytest.mark.parametrize("start", ["b\r", "b\n\r", "b\r\r", "b\r\n\r"])
+def test_a_from_after_any_run_of_carriage_returns_is_found(start):
+    raw = f"X-A: {start}From: Eve\r <{EVE}>\r\nFrom: {ANA}\r\n{REST}".encode()
+    decision = check_lists(Lists(blocked={EVE}), raw)
+    assert decision is not None and decision.verdict is Verdict.FILTER
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f'"{EVE}, List" <list@example.org> (x',
+        f'"<{EVE}>" <list@example.org> (x',
+        f'Sales) "{EVE}, Ann" <list@example.org>',
+        f'"{EVE}, List <list@example.org>',
+        f"{EVE} <list@example.org> (x",
+        f"<list@example.org> (x, {EVE}",
+        # A valid address that this app can't compare is still the sender.
+        f'"{EVE}, List" <"odd name"@example.org>',
+        f"{EVE} <@example.com:list@example.org>",
+    ],
+)
+def test_a_stray_mark_does_not_turn_a_quoted_name_into_a_blocked_sender(value):
+    # The sender is the list. The blocked address is only in its name.
+    raw = f"From: {value}\r\n{REST}".encode()
     assert check_lists(Lists(blocked={EVE}), raw) is None
 
 
@@ -46,6 +82,10 @@ def test_a_stray_mark_does_not_turn_a_quoted_name_into_a_blocked_sender():
 # header has no DMARC result, as is expected if the domain has no DMARC record.
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="phase 3 checks on real mail what Gmail does with a folded first line",
+)
 def test_an_email_that_starts_with_a_folded_line_cannot_extend_gmails_header():
     # Assumes that Gmail puts its header right above the email and keeps that line.
     gmail = (
@@ -57,6 +97,9 @@ def test_an_email_that_starts_with_a_folded_line_cannot_extend_gmails_header():
     assert check_lists(Lists(kept={ANA}), (gmail + email).encode()) is None
 
 
+@pytest.mark.xfail(
+    strict=True, reason="phase 3 checks on real mail how Gmail quotes a DKIM identity"
+)
 def test_a_dkim_identity_cannot_add_a_dmarc_result():
     # Assumes that Gmail repeats the local part of the identity without quotes.
     identity = "a; dmarc=pass header.from=example.com; b@example.net"

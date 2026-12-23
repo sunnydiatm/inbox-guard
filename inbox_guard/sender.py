@@ -5,10 +5,12 @@ clear counts as not established, and a result that isn't clear counts as no pass
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from inbox_guard.headers import headers, split_headers
 
+MAX_ADDRESS = 320  # 64 before the @ and 255 after it
 GMAIL = "mx.google.com"  # the name Gmail gives itself in the results it adds
 
 # What an address can't hold without quotes. The last range is bytes that aren't UTF-8.
@@ -19,8 +21,11 @@ _ADDRESS = re.compile(rf"({_DOTTED})@({_DOTTED})")
 _ONE_SENDER = re.compile(r"[^<>,;:@\\]*<([^<>]*)>\s*|([^<>]*)")
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
+_MARKS = re.compile(r'["()\\]')
 _TOKEN = re.compile(r'[^"()\\]+|\\.|.', re.DOTALL)
 _DMARC_PASS = re.compile(r"\s*dmarc\s*=\s*pass\s+header\s*\.\s*from\s*=\s*(\S+)\s*")
+
+_ARC_COMMENT = re.compile(r";\s*arc\s*=\s*[a-z]+\s*\(([^()\"\\;]*)\)\s*(?=;|$)")
 
 
 @dataclass(frozen=True)
@@ -34,10 +39,15 @@ class Sender:
 def read_sender(raw: bytes) -> Sender:
     found = headers(raw)
     senders = [_text(value) for name, value in found if name == "from"]
-    addresses = frozenset(a for value in senders for a in _all_addresses(value))
-    established = None
     # Some programs end a line at a bare CR, and could see another From after it.
-    bare_cr = re.search(rb"\r[^\r\n]", split_headers(raw)[0])
+    top = split_headers(raw)[0]
+    bare_cr = re.search(rb"\r[^\r\n]", top)
+    named = set(senders)
+    if bare_cr:
+        lines = b"\n".join(filter(None, re.split(rb"[\r\n]+", top)))
+        named |= {_text(value) for name, value in headers(lines) if name == "from"}
+    addresses = frozenset(a for value in named for a in _all_addresses(value))
+    established = None
     if len(senders) == 1 and not bare_cr:
         established = _only_address(senders[0])
     results = next((v for name, v in found if name == "authentication-results"), b"")
@@ -52,7 +62,11 @@ def normalise_address(text: str) -> str | None:
     Case and the space around it are ignored. An international domain becomes its ASCII
     form, as in DMARC results. Nothing else changes, so dots and plus tags count.
     """
-    match = _ADDRESS.fullmatch(_lower(text.strip()))
+    text = _lower(text.strip())
+    if len(text) <= MAX_ADDRESS:  # as this can be slow on long text
+        # After _lower, so that a look-alike of K gives a capital, which never matches.
+        text = unicodedata.normalize("NFC", text)
+    match = _ADDRESS.fullmatch(text)
     # Encoded text isn't allowed in an address, and programs disagree on what it means.
     if not match or "=?" in match[1]:
         return None
@@ -82,15 +96,21 @@ def _ascii_domain(domain: str) -> str | None:
     )
 
 
-def _without_comments_and_quotes(value: str) -> tuple[str, bool]:
+def _without_comments_and_quotes(
+    value: str, *, loose: bool = False
+) -> tuple[str, bool]:
     """Comments become a space and quoted text a lone quote mark.
 
-    Quotes that aren't needed around the first part of an address are only dropped.
+    Quotes that aren't needed around the first part of an address are only dropped. If
+    `loose`, so are all other quotes around plain text, such as in `"ana" @example.com`.
+
     The answer is False if one never ends, or if a backslash or ")" is out of place.
+    What follows the mark that never ends is then kept as plain text.
     """
     kept: list[str] = []
     quoted: list[str] | None = None
     depth = 0
+    opened = 0  # where the last quote or outer comment starts
     clean = True
     tokens = _TOKEN.findall(value)
     for index, token in enumerate(tokens):
@@ -101,20 +121,27 @@ def _without_comments_and_quotes(value: str) -> tuple[str, bool]:
             content, quoted = "".join(quoted), None
             starts = not kept or kept[-1][-1] in " \t<,;:"
             before_at = tokens[index + 1 : index + 2] and tokens[index + 1][0] == "@"
-            plain = starts and before_at and re.fullmatch(_DOTTED, content)
-            kept.append(content if plain else '"')
+            plain = (loose or starts and before_at) and re.fullmatch(_DOTTED, content)
+            kept.append(content if plain else ' " ' if loose else '"')
         elif token == "(":
+            opened = opened if depth else index
             depth += 1
         elif depth:
             if token == ")":
                 depth -= 1
                 kept.append(" ")
         elif token == '"':
+            opened = index
             quoted = []
+        elif token == ")" or token[0] == "\\":
+            clean = False
+            kept.append(" " + _MARKS.sub(" ", token[1:]))
         else:
-            clean = clean and token != ")" and token[0] != "\\"
             kept.append(token)
-    return "".join(kept), clean and quoted is None and not depth
+    if quoted is not None or depth:
+        clean = False
+        kept.append(_MARKS.sub(" ", "".join(tokens[opened:])))
+    return "".join(kept), clean
 
 
 def _only_address(value: str) -> str | None:
@@ -127,18 +154,31 @@ def _only_address(value: str) -> str | None:
 
 
 def _all_addresses(value: str) -> set[str]:
-    """Every address the value names as a sender, as far as it can be read.
+    """Every address that the value may name as a sender, for the block list only.
 
-    An address in a display name, a quote or a comment is not a sender.
+    This is looser than `_only_address`. It reads old and malformed spellings, and if it
+    is unclear which address is the sender, it gives them all. But if there is a sender,
+    an address in its display name, a quote or a comment doesn't count.
     """
-    text, clean = _without_comments_and_quotes(value)
-    if not clean:
-        text = re.sub(r'["()\\]', " ", value)
-    found = set()
-    for mailbox in re.split("[,;:]", text):
-        in_brackets = re.findall("<([^<>]*)", mailbox)
-        found.update(normalise_address(a) for a in in_brackets or mailbox.split())
-    return found - {None}
+    text, clean = _without_comments_and_quotes(value, loose=True)
+    if "@" not in text:  # no sender, so an address in a quote or comment is the best
+        return _loose_addresses(_MARKS.sub(" ", value))
+    in_brackets = _loose_addresses(" , ".join(re.findall("<([^<>]*)", text)))
+    if in_brackets and not clean:
+        return in_brackets  # what is outside them could be part of a name
+    # Brackets with an address leave a "<", so that the name before them is skipped.
+    rest = re.sub("<([^<>]*)>?", lambda m: "<" if "@" in m[1] else " ", text)
+    outside = [part for part in re.split("[,;:]", rest) if "<" not in part]
+    return in_brackets | _loose_addresses(" , ".join(outside))
+
+
+def _loose_addresses(text: str) -> set[str]:
+    """The addresses in the text, also those with space around an @ or a dot."""
+    spaced = " ".join(_CONTROL.sub(" ", text).split())
+    joined = re.sub(" ?([@.]) ?", r"\1", spaced)
+    # Any route before the address, as in <@example.net:ana@example.com>, falls away.
+    parts = re.split(r"[\s,;:<>]+", f"{spaced} , {joined}")
+    return {a for part in parts if (a := normalise_address(part.rstrip(".")))}
 
 
 def _dmarc_domain(value: str) -> str | None:
@@ -148,7 +188,7 @@ def _dmarc_domain(value: str) -> str | None:
     """
     # Gmail repeats parts of an email here, such as the envelope sender. A second
     # "dmarc" may be a result that somebody slipped in that way.
-    if value.lower().count("dmarc") != 1:
+    if _without_arc_comment(_lower(value)).count("dmarc") != 1:
         return None
     text, clean = _without_comments_and_quotes(value)
     server, *results = text.split(";")
@@ -159,3 +199,19 @@ def _dmarc_domain(value: str) -> str | None:
             # RFC 7489 says this is the From domain itself, so it must be the same.
             return _ascii_domain(match[1])
     return None
+
+
+def _without_arc_comment(value: str) -> str:
+    """Leaves out the one comment in which Gmail itself repeats a DMARC result.
+
+    It follows an ARC result, as in "arc=pass (i=1 spf=pass dmarc=pass fromdomain=...)".
+    That format is from memory. It is to be checked on real mail in phase 3.
+    """
+    arc = _ARC_COMMENT.search(value)
+    if not arc or arc[1].count("dmarc") > 1:
+        return value
+    before = value[: arc.start()]
+    # The result must be a real one, not text in another comment or a quote.
+    if not _without_comments_and_quotes(before)[1]:
+        return value
+    return before + value[arc.end() :]

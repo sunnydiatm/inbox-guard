@@ -23,6 +23,8 @@ only the user approves it.
 ## Phase 3: Gmail
 
 - [ ] The narrowest Gmail permissions that work are found and used
+- [ ] Gmail's sender-check header is verified on real mail, by counts only, before a keep-list match is trusted.
+  [What to check](ARCHITECTURE.md#gmails-sender-check)
 - [ ] Labelling and undo work against a fake mailbox
 - [ ] **User:** create the Google sign-in credentials and approve access
 - [ ] It runs on the real inbox in watch-only mode, where it records decisions and moves nothing

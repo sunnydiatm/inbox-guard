@@ -156,6 +156,16 @@ def test_an_international_domain_has_one_form():
         assert normalise_address(text) == ascii_form
 
 
+def test_an_accent_has_one_form_however_it_is_stored():
+    stored = [("jos\u00e9", "jose\u0301"), ("JOS\u00c9", "JOSE\u0301")]
+    for one, other in stored:
+        for form in ("{}@example.com", "ana@{}.example"):
+            assert normalise_address(form.format(one)) == normalise_address(
+                form.format(other)
+            )
+    assert normalise_address("jos\u00e9@example.com") != "jose@example.com"
+
+
 def test_look_alike_letters_do_not_become_the_real_ones():
     # A sharp s, a Kelvin sign, a full-width a, and a Cyrillic a.
     assert normalise_address("a@stra\u00dfe.example") != "a@strasse.example"
@@ -204,6 +214,56 @@ def test_gmails_own_pass_counts(result):
     ],
 )
 def test_anything_but_a_clear_pass_for_this_domain_does_not_count(result):
+    assert not read_sender(mail(gmail(result))).passed_dmarc
+
+
+ARC = (
+    "arc=pass (i=1 spf=pass spfdomain=example.com dkim=pass dkdomain=example.com "
+    "dmarc=pass fromdomain=example.com)"
+)
+PASS = "dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=example.com"
+
+
+@pytest.mark.parametrize("result", [f"{ARC};\r\n       {PASS}", f"{PASS}; {ARC}"])
+def test_gmails_arc_comment_does_not_spoil_a_real_pass(result):
+    # The format is from memory, and is to be checked on real mail in phase 3.
+    assert read_sender(mail(gmail(result))).passed_dmarc
+
+
+INNER = "dmarc=pass header.from=example.com"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        ARC,
+        f"{ARC}; dmarc=fail header.from=example.com",
+        f"{ARC}; {PASS}; {PASS}",
+        f"{ARC}; {ARC}; {PASS}",
+        f"arc=pass (i=1 {INNER}; {INNER})",
+        f"arc=pass (i=1; {INNER}); {PASS}",
+        f"arc=pass (i=1 {INNER} {INNER}); {PASS}",
+        f"arc=pass (i=1 (x) {INNER}); {PASS}",
+        f'arc=pass (i=1 "{INNER}"); {PASS}',
+        f"arc=pass (i=1 \\) {INNER}); {PASS}",
+        f"arc=pass (i=1) ({INNER}); {PASS}",
+        f"arc=pass (i=1) {INNER}; {PASS}",
+        f"{ARC} {INNER}",
+        f"{ARC} {INNER}; {PASS}",
+        f"{ARC} ({INNER}); {PASS}",
+        f"arc=pass x.y=z ({INNER}); {PASS}",
+        f"xarc=pass ({INNER}); {PASS}",
+        f"spf=pass ({INNER}); {PASS}",
+        f"spf=pass (x; arc=pass ({INNER})); {PASS}",
+        f'spf=pass smtp.mailfrom="x; arc=pass ({INNER})"; {PASS}',
+        # An envelope sender that ends the comment. Gmail repeats it in two places.
+        f"spf=pass (domain of x); arc=pass (i=1); {INNER}; (y) "
+        f"smtp.mailfrom=x); arc=pass (i=1); {INNER}; (y",
+        f"spf=pass (domain of x; arc=pass ({INNER}); {INNER}; (y) "
+        f"smtp.mailfrom=x; arc=pass ({INNER}); {INNER}; (y)",
+    ],
+)
+def test_any_other_repeat_of_dmarc_still_spoils_it(result):
     assert not read_sender(mail(gmail(result))).passed_dmarc
 
 
@@ -279,11 +339,29 @@ def test_nothing_raises_on_malformed_input():
 
 
 @pytest.mark.parametrize(
-    "piece", ["(", ")", '"', '\\"', "\\", "<", "a@b.c ", "a.", "é", " ", "\r", ",", "="]
+    "piece",
+    [
+        "(",
+        ")",
+        '"',
+        '\\"',
+        "\\",
+        "<",
+        "a@b.c ",
+        "a.",
+        "é",
+        " ",
+        "\r",
+        ",",
+        "=",
+        "@",
+        ". ",
+    ]
+    + ["(x)", '"a"', "<a@b.c", "; arc=pass (", "\u0300\u0316", "\rFrom: a@b.c"],
 )
 def test_long_hostile_headers_are_read_quickly(piece):
     started = time.monotonic()
-    long = piece * 200_000
+    long = piece * (1_000_000 // len(piece))
     read_sender(mail(gmail(), sender=f"From: {long}"))
     read_sender(mail(f"Authentication-Results: mx.google.com; {long}"))
     read_sender(mail(gmail(f"dmarc=pass header.from={long}")))
