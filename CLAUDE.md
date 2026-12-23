@@ -6,8 +6,9 @@ Read `docs/PLAN.md` for the phases and what is open, `docs/ARCHITECTURE.md` for 
 
 ## Rules for every agent
 
-- **The user reviews and merges every pull request.** Never merge one, turn on auto-merge, or push to `main`.
-- Work on a feature branch. One task, one pull request.
+- **Only the user approves changes to `main`.** Never merge into it, push to it, or turn on auto-merge for it.
+- Work on a feature branch from `develop`. One task, one pull request into `develop`.
+- The lead may merge into `develop` once tests, lint and both reviews pass. No other agent merges.
 - Commit with this repo's Git identity, which uses a GitHub noreply address.
 - **Never open, print or commit real email, Google credentials or tokens.** Build and test with made-up messages and public datasets only.
 - Email content never leaves this computer. Only a local Ollama model may read it.

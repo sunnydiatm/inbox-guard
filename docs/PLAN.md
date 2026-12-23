@@ -4,13 +4,14 @@ Move unwanted email out of a personal Gmail inbox without being asked, and give 
 
 Gmail already catches most true spam. This targets what gets through: cold sales, unwanted promotions and scams.
 
-Each phase is one or more pull requests. The user reviews and merges every one.
+Agents merge finished tasks into `develop`. At the end of each phase, the lead opens a pull request from `develop` to `main`, and
+only the user approves it.
 
 ## Phase 1: Setup
 
 - [ ] Docs, agent definitions and project rules are in the repo
 - [ ] Tests and lint run on every pull request
-- [ ] One small change has gone through build, test, review and the user's merge
+- [ ] One small change has gone through build, test, review and a merge into `develop`
 
 ## Phase 2: The filter
 
