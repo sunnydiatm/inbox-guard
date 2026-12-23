@@ -58,6 +58,8 @@ def read_sender(raw: bytes) -> Sender:
     established = None
     if len(senders) == 1 and not bare_cr:
         established = _only_address(senders[0])
+    if established is not None:  # the looser reading can miss it in a crafted name
+        addresses |= {established}
     results = next((v for name, v in found if name == "authentication-results"), b"")
     domain = _dmarc_domain(_text(results))
     passed = established is not None and established.rpartition("@")[2] == domain

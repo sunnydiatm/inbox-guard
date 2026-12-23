@@ -1,9 +1,11 @@
 """Attacks on the lists step that worked. All mail is made up."""
 
 import pytest
+import test_sender
 
 from inbox_guard.decision import Verdict
 from inbox_guard.lists import Lists, check_lists
+from inbox_guard.sender import read_sender
 
 ANA, EVE = "ana@example.com", "eve@example.net"
 REST = "Subject: Hello\r\n\r\nText"
@@ -53,6 +55,42 @@ def test_a_blocked_sender_cannot_hide_in_an_oddly_written_address(value):
     raw = f"From: {value}\r\n{REST}".encode()
     decision = check_lists(Lists(blocked={EVE}), raw)
     assert decision is not None and decision.verdict is Verdict.FILTER
+
+
+# Here the text that looks encoded starts or ends inside a quote or comment.
+MISREAD = [
+    f'=?a?q?"?= " <{EVE}> (" a@example.org)',
+    f"(a =?x?q?) {EVE} (?= )",
+]
+
+
+@pytest.mark.parametrize("value", MISREAD)
+@pytest.mark.parametrize("trusted", [{}, {"written_to": {EVE}}, {"kept": {EVE}}])
+def test_a_blocked_sender_cannot_hide_behind_text_that_looks_encoded(value, trusted):
+    check = "Authentication-Results: mx.google.com; dmarc=pass header.from=example.net"
+    raw = f"{check}\r\nFrom: {value}\r\n{REST}".encode()
+    assert read_sender(raw).passed_dmarc
+    decision = check_lists(Lists(blocked={EVE}, **trusted), raw)
+    assert decision is not None and decision.verdict is Verdict.FILTER
+
+
+def test_an_established_sender_is_always_one_the_block_list_sees():
+    tests = [
+        test_sender.test_one_clear_sender_is_established,
+        test_sender.test_an_unclear_sender_is_not_established,
+        test_sender.test_the_block_list_sees_every_address_even_in_a_malformed_header,
+        test_a_blocked_sender_cannot_hide_in_an_oddly_written_address,
+        test_a_stray_mark_does_not_turn_a_quoted_name_into_a_blocked_sender,
+        test_part_of_another_address_or_name_is_not_a_blocked_sender,
+    ]
+    values = [value for test in tests for value in test.pytestmark[0].args[1]]
+    established = 0
+    for value in values + MISREAD:
+        sender = test_sender.read_from(value)
+        if sender.established is not None:
+            established += 1
+            assert sender.established in sender.addresses
+    assert established > len(MISREAD)  # so the check can't pass on nothing
 
 
 def test_a_blocked_sender_cannot_hide_behind_a_bare_carriage_return():

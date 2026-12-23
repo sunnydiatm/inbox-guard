@@ -51,7 +51,8 @@ relied on:**
 - What Gmail writes when a domain has no DMARC record. All three attacks above need a header without a DMARC result.
 - Which results Gmail writes, in which order, and whether any can repeat or come after `dmarc`.
 - How long or odd values are shortened, escaped or dropped, and whether the SPF comment and `smtp.mailfrom` always agree.
-- What Gmail does with mail that holds a bare carriage return or a null byte.
+- What Gmail does with mail that holds a bare carriage return or a null byte. With bare CR line endings, a From line in the body, or a
+  From continued after CR LF CR, can be read differently here than by Gmail.
 - Which From Gmail checks if there are several, or if it is malformed.
 - Whether the API returns the headers in their original order, with their original bytes.
 - Whether `header.from` can be the parent of the From domain. The code requires the same domain.
