@@ -1,0 +1,15 @@
+"""The filters that can be scored, by name. Each sees only an email's raw bytes."""
+
+from collections.abc import Callable
+
+from inbox_guard.decision import Decision, Verdict
+
+
+def keep_everything(raw: bytes) -> Decision:
+    """The baseline: what happens without a filter."""
+    return Decision(Verdict.KEEP, "keeps all mail")
+
+
+FILTERS: dict[str, Callable[[bytes], Decision]] = {
+    "keep-everything": keep_everything,
+}
