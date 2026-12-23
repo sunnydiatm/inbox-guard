@@ -22,25 +22,42 @@ USER_AGENT = "dataset-downloader/1.0"
 PAUSE_SECONDS = 3
 
 
-def download(file: DataFile, root: Path) -> None:
+class _HttpsRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, url):
+        if not url.lower().startswith("https://"):
+            raise DatasetError("was redirected away from HTTPS")
+        return super().redirect_request(request, response, code, message, headers, url)
+
+
+def download(file: DataFile, root: Path, pin: str | None = None) -> None:
+    """Saves the file only if it matches its pin, or is complete if it has none yet."""
     request = urllib.request.Request(file.url, headers={"User-Agent": USER_AGENT})
+    opener = urllib.request.build_opener(_HttpsRedirects)
     part = root / f"{file.name}.part"
     try:
-        with (
-            urllib.request.urlopen(request, timeout=60) as response,
-            part.open("wb") as out,
-        ):
-            if not response.url.startswith("https://"):
-                raise DatasetError(f"{file.name} was redirected away from HTTPS")
-            expected = response.headers.get("Content-Length")
+        with opener.open(request, timeout=60) as response, part.open("wb") as out:
+            length = response.headers.get("Content-Length")
+            chunked = response.headers.get("Transfer-Encoding", "").lower() == "chunked"
+            if length is not None and not re.fullmatch("[0-9]+", length):
+                raise DatasetError("was sent with a malformed length")
+            if length is None and not chunked and not pin:
+                raise DatasetError("was sent without a length, so it may be incomplete")
             while chunk := response.read(1 << 20):
                 out.write(chunk)
         size = part.stat().st_size
-        if not size or (expected and int(expected) != size):
-            raise DatasetError(f"{file.name} downloaded incompletely")
+        if not size or (length is not None and int(length) != size):
+            raise DatasetError("downloaded incompletely")
+        if pin and datasets.sha256_of(part) != pin:
+            raise DatasetError("does not match its SHA-256 in the lock file")
         part.replace(root / file.name)
-    except (OSError, http.client.HTTPException) as error:
-        raise DatasetError(f"{file.name} could not be downloaded: {error}") from None
+    except DatasetError as error:
+        raise DatasetError(f"{file.name} {error}") from None
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        # The server chooses the rest of the error text, so it is left out.
+        reason = (
+            f"HTTP {error.code}" if hasattr(error, "code") else type(error).__name__
+        )
+        raise DatasetError(f"{file.name} could not be downloaded: {reason}") from None
     finally:
         part.unlink(missing_ok=True)
 
@@ -51,11 +68,13 @@ def fetch_all(files, root: Path, lock: Path, pin_new: bool) -> None:
     pins = datasets.read_pins(lock)
     for file in files:
         path = root / file.name
+        if file.name not in pins and not pin_new:
+            raise DatasetError(f"{file.name} has no SHA-256 in the lock file")
         if not path.exists():
             print(f"Downloading {file.name}", flush=True)
-            download(file, root)
+            download(file, root, pins.get(file.name))
             time.sleep(PAUSE_SECONDS)
-        if pin_new and file.name not in pins:
+        if file.name not in pins:
             pins[file.name] = datasets.sha256_of(path)
             lock.write_text(json.dumps(pins, indent=2, sort_keys=True) + "\n")
         datasets.check_file(path, pins)
@@ -67,9 +86,9 @@ def summarise(files, root: Path, lock: Path) -> None:
     totals: Counter = Counter()
     for message in datasets.load_tuning(root, files, lock, counts):
         totals[message.source] += 1
-        names[message.source].update(
-            {name for name, _ in datasets.headers(message.raw)}
-        )
+        # A malformed name can hold an address, so only plain ones are counted.
+        found = {name for name, _ in datasets.headers(message.raw)}
+        names[message.source].update(n for n in found if re.fullmatch("[a-z0-9-]+", n))
 
     row = "{:<20}{:<7}{:<8}{:>9}{:>9}{:>9}".format
     print("\n" + row("source", "label", "era", "tuning", "test", "all"))

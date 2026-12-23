@@ -4,7 +4,10 @@ The messages are real people's email. Nothing here prints or logs their content,
 and errors name a dataset file, never a message.
 """
 
+import bz2
+import codecs
 import hashlib
+import io
 import json
 import re
 import subprocess
@@ -15,6 +18,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from email.errors import MessageError
 from email.header import decode_header
+from email.parser import BytesParser
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -27,6 +31,11 @@ TUNING, TEST = "tuning", "test"
 
 MAX_MESSAGE_BYTES = 25_000_000
 SHORT_BODY_BYTES = 40  # bodies up to this long don't tie messages together
+
+# Limits that keep a hostile message from taking long to compare.
+MAX_SUBJECT_BYTES = 2_000
+MAX_COMPARED_BYTES = 1_000_000
+MAX_PARTS = 50
 
 
 class DatasetError(Exception):
@@ -150,106 +159,133 @@ def check_file(path: Path, pins: dict[str, str]) -> None:
 # Reading messages. Archives are read in memory and never unpacked to disk.
 
 
-def _tar_members(tar: tarfile.TarFile) -> Iterator[bytes | str]:
+def _tar_members(data: bytes) -> Iterator[bytes | str]:
     """Each regular file's bytes, or the reason it was skipped."""
-    for member in tar:
-        if member.isdir():
-            continue
-        if not member.isreg():
-            yield "not a regular file"
-        elif member.name.rsplit("/", 1)[-1] == "cmds":
-            yield "not a message"
-        elif member.size > MAX_MESSAGE_BYTES:
-            yield "too large"
-        else:
-            yield tar.extractfile(member).read()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+        for member in tar:
+            if member.isdir():
+                continue
+            if not member.isreg():
+                yield "not a regular file"
+            elif member.name.rsplit("/", 1)[-1] == "cmds":
+                yield "not a message"
+            elif member.size > MAX_MESSAGE_BYTES:
+                yield "too large"
+            else:
+                yield tar.extractfile(member).read()
+        # tarfile stops without an error at a damaged header. A real end is all zeros.
+        end = data[tar.offset :]
+    if len(end) < tarfile.BLOCKSIZE or end.strip(b"\0"):
+        raise tarfile.ReadError("damaged or cut off")
 
 
-def _read_tar(path: Path) -> Iterator[bytes | str]:
-    with tarfile.open(path, "r:bz2") as tar:
-        yield from _tar_members(tar)
-
-
-def _read_7z(path: Path) -> Iterator[bytes | str]:
-    """Python can't read .7z, so bsdtar turns it into a tar stream."""
+def _unpack_7z(path: Path) -> bytes:
+    """Python can't read .7z, so bsdtar turns it into a tar."""
+    # bsdtar detects the format itself, and some formats can name any local file.
+    with path.open("rb") as file:
+        if file.read(6) != b"7z\xbc\xaf\x27\x1c":
+            raise DatasetError(f"{path.name} is not a 7z file")
     command = ["bsdtar", "-cf", "-", "--format=pax", f"@{path.resolve()}"]
     try:
-        process = subprocess.Popen(
+        done = subprocess.run(
             command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
     except FileNotFoundError:
         raise DatasetError("bsdtar is needed to read .7z files") from None
-    finished = False
-    try:
-        with process.stdout, tarfile.open(fileobj=process.stdout, mode="r|") as tar:
-            yield from _tar_members(tar)
-            while process.stdout.read(1 << 16):
-                pass
-        finished = True
-    except tarfile.TarError:
-        raise DatasetError(f"bsdtar could not read {path.name}") from None
-    finally:
-        if not finished:
-            process.kill()
-        code = process.wait()
-    if code:
+    if done.returncode:
         raise DatasetError(f"bsdtar could not read all of {path.name}")
+    return done.stdout
 
 
-# A separator starts the file or follows a blank line, ends in a date, and has a header
-# after it. A body line that only starts with "From " fails at least one of these.
-_SEPARATOR = re.compile(
-    rb"(?:\A|(?<=\n\n)|(?<=\n\r\n))"
-    rb"From [^\n]*\d{1,2} \d\d:\d\d(?::\d\d)?[^\n]* \d{4}[^\n]*\n"
-    rb"(?=[!-9;-~]+[ \t]*:)"
+# The date in a separator line. Everything in it is bounded, so searching is linear.
+_SEPARATOR_DATE = re.compile(
+    rb"\d{1,2} \d\d:\d\d(?::\d\d)?(?: [A-Za-z0-9+-]{1,6}){0,2} \d{4}"
 )
+_FROM_LINE = re.compile(rb"^From [^\n]*\n?", re.MULTILINE)
+_BLANK_LINE = (b"\n\n", b"\n\r\n")
+_HEADER_START = re.compile(rb"[!-9;-~]+[ \t]*:")
+
+
+def _separators(data: bytes, mboxrd: bool) -> list[re.Match]:
+    """The separator lines.
+
+    Each starts the file or follows a blank line, and has a date. Unless the file
+    escapes body lines that start with "From ", it also needs a header after it.
+    """
+    return [
+        line
+        for line in _FROM_LINE.finditer(data)
+        if (not line.start() or data.endswith(_BLANK_LINE, 0, line.start()))
+        and _SEPARATOR_DATE.search(line[0])
+        and (mboxrd or _HEADER_START.match(data, line.end()))
+    ]
 
 
 def split_mbox(data: bytes, mboxrd: bool = False) -> Iterator[bytes | str]:
     """Each message without its separator line, or the reason it was skipped."""
-    separators = list(_SEPARATOR.finditer(data))
-    start = separators[0].start() if separators else len(data)
-    if data[:start].strip():
+    separators = _separators(data, mboxrd)
+    if not data.strip():
+        yield "empty"
+    elif data[: separators[0].start() if separators else None].strip():
         yield "text before the first message"
     ends = [separator.start() for separator in separators[1:]] + [len(data)]
-    for separator, end in zip(separators, ends, strict=True):
+    for separator, end in zip(separators, ends, strict=False):
         raw = data[separator.end() : end]
         # The blank line before the next separator belongs to the mbox.
-        raw = (
-            re.sub(rb"\r?\n\Z", b"", raw) if raw.endswith((b"\n\n", b"\n\r\n")) else raw
-        )
+        if raw.endswith(b"\n\r\n"):
+            raw = raw[:-2]
+        elif raw.endswith(b"\n\n"):
+            raw = raw[:-1]
         if len(raw) > MAX_MESSAGE_BYTES:
             yield "too large"
-            continue
-        yield (
-            re.sub(rb"^>(>*From )", rb"\1", raw, flags=re.MULTILINE) if mboxrd else raw
-        )
+        elif mboxrd:
+            yield re.sub(rb"^>(>*From )", rb"\1", raw, flags=re.MULTILINE)
+        else:
+            yield raw
 
 
 def _read(file: DataFile, path: Path) -> Iterator[bytes | str]:
-    if file.kind == "tar":
-        yield from _read_tar(path)
-    elif file.kind == "7z":
-        yield from _read_7z(path)
-    else:
-        yield from split_mbox(path.read_bytes(), file.mboxrd)
+    try:
+        if file.kind == "tar":
+            yield from _tar_members(bz2.decompress(path.read_bytes()))
+        elif file.kind == "7z":
+            yield from _tar_members(_unpack_7z(path))
+        else:
+            yield from split_mbox(path.read_bytes(), file.mboxrd)
+    except DatasetError:
+        raise
+    except Exception as error:
+        # The original error can quote a message, so only its type is kept.
+        kind = type(error).__name__
+        raise DatasetError(f"{path.name} could not be read ({kind})") from None
 
 
+_HEADERS_END = re.compile(rb"^\r*\n", re.MULTILINE)
 _HEADER = re.compile(rb"([!-9;-~]+)[ \t]*:(.*)", re.DOTALL)
 
 
+def split_headers(raw: bytes) -> tuple[bytes, bytes]:
+    """The headers and the body. Only a truly empty line separates them."""
+    end = _HEADERS_END.search(raw)
+    return (raw[: end.start()], raw[end.end() :]) if end else (raw, b"")
+
+
 def headers(raw: bytes) -> list[tuple[str, bytes]]:
-    """Lower-case names with unfolded values. Malformed lines are left out."""
-    found: list[tuple[str, bytes]] = []
-    for line in raw.splitlines():
-        if not line.strip():
-            break
-        if line[:1] in b" \t" and found:
-            name, value = found[-1]
-            found[-1] = (name, value + b" " + line.strip())
-        elif match := _HEADER.fullmatch(line):
-            found.append((match[1].decode("ascii").lower(), match[2].strip()))
-    return found
+    """Lower-case names with unfolded values.
+
+    A malformed line is left out, together with the lines that continue it.
+    """
+    found: list[tuple[str, list[bytes]]] = []
+    lines: list[bytes] = []  # of the current header
+    for line in split_headers(raw)[0].split(b"\n"):
+        if line[:1] in (b" ", b"\t"):
+            lines.append(line.strip())
+        elif match := _HEADER.fullmatch(line.rstrip(b"\r")):
+            lines = [match[2].strip()]
+            found.append((match[1].decode("ascii").lower(), lines))
+        else:
+            lines = []
+    return [(name, b" ".join(lines).strip()) for name, lines in found]
 
 
 def _clean(raw: bytes) -> bytes | str:
@@ -277,8 +313,20 @@ def message_id(raw: bytes) -> str:
     return _sha256(raw.replace(b"\r\n", b"\n").rstrip(b"\n"))
 
 
-def _decoded(value: bytes) -> str:
-    text = value.decode("utf-8", "replace")
+def _decode(data: bytes, charset: str | None) -> str:
+    """Never fails, and never turns different bytes into the same replacement mark."""
+    for name in (charset, "utf-8"):
+        try:
+            # These two are for domain names, and are slow on long input.
+            if name and codecs.lookup(name).name not in ("idna", "punycode"):
+                return data.decode(name)
+        except (LookupError, ValueError):  # an unknown charset, or bytes that don't fit
+            continue
+    return data.decode("latin-1")
+
+
+def _decoded_subject(value: bytes) -> str:
+    text = _decode(value[:MAX_SUBJECT_BYTES], None)
     try:
         parts = decode_header(text)
     except (MessageError, ValueError):
@@ -287,28 +335,62 @@ def _decoded(value: bytes) -> str:
     for part, charset in parts:
         if isinstance(part, str):
             decoded += part
-            continue
-        try:
-            decoded += part.decode(charset or "utf-8", "replace")
-        except (LookupError, ValueError):  # a charset Python doesn't know
-            decoded += part.decode("utf-8", "replace")
+        elif charset is None:  # how decode_header returns text between encoded words
+            decoded += part.decode("raw-unicode-escape", "replace")
+        else:
+            decoded += _decode(part, charset)
     return decoded
 
 
-# A reply or forward marker in common languages, or a mailing list tag.
-_PREFIX = re.compile(
-    r"\s*(?:\[[^\]]*\]|(?:re|fwd?|aw|wg|sv|antw|tr|rif|res|enc)\s*(?:\[\d+\])?\s*:)"
-)
+# A reply or forward marker in common languages, and a mailing list tag.
+_REPLY = r"\s*(?:re|fwd?|aw|wg|sv|antw|tr|rif|res|enc)\s*(?:\[\d+\])?\s*:"
+_REPLIES = re.compile(f"(?:{_REPLY})*")
+_REPLIES_AND_TAGS = re.compile(rf"(?:{_REPLY}|\s*\[[^\]]*\])*")
+_ADDRESS = re.compile(r"[A-Za-z0-9.+_-]{1,64}@[A-Za-z0-9.-]{1,255}")
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[\W\d_]+", "", text)
 
 
 def normalised_subject(subject: bytes) -> str:
-    text = unicodedata.normalize("NFKC", _decoded(subject)).casefold()
-    while match := _PREFIX.match(text):
-        text = text[match.end() :]
-    text = re.sub(
-        r"\S+@\S+", "", text
-    )  # spam often puts the receiver's address in the subject
-    return re.sub(r"[\W\d_]+", "", text)
+    text = unicodedata.normalize("NFKC", _decoded_subject(subject)).casefold()
+    # Spam often puts the receiver's address in the subject.
+    words = text[_REPLIES_AND_TAGS.match(text).end() :].split()
+    if letters := _letters("".join(word for word in words if "@" not in word[1:-1])):
+        return letters
+    # Nothing is left, so keep what is in brackets or touches an address.
+    return _letters(_ADDRESS.sub("", text[_REPLIES.match(text).end() :]))
+
+
+def _text_of(raw: bytes) -> str:
+    """The decoded text parts, so that encoding and MIME boundaries don't matter."""
+    body = split_headers(raw)[1][:MAX_COMPARED_BYTES]
+    body = body.replace(b"\r\r\n", b"\n").replace(b"\r\n", b"\n")
+    if body.lower().count(b"content-type") > MAX_PARTS:
+        return ""
+    # Only these headers matter, and headers() has already settled where they end.
+    kept: dict[str, bytes] = {}
+    for name, value in headers(raw):
+        if name in ("content-type", "content-transfer-encoding"):
+            kept.setdefault(name, value[:MAX_SUBJECT_BYTES].replace(b"\r", b" "))
+    lines = [name.encode() + b": " + value + b"\n" for name, value in kept.items()]
+    try:
+        message = BytesParser().parsebytes(b"".join(lines) + b"\n" + body)
+        return " ".join(
+            _decode(part.get_payload(decode=True), part.get_content_charset())
+            for part in message.walk()
+            if part.get_content_maintype() == "text" and not part.is_multipart()
+        )
+    except Exception:  # the parser can fail in many ways on hostile mail
+        return ""
+
+
+def _compared_body(raw: bytes) -> bytes:
+    text = " ".join(_text_of(raw).split())
+    if text:
+        return text.encode("utf-8", "replace")
+    return b" ".join(split_headers(raw)[1].split())
 
 
 def group_keys(raw: bytes) -> list[str]:
@@ -317,8 +399,7 @@ def group_keys(raw: bytes) -> list[str]:
     subject = next((value for name, value in headers(raw) if name == "subject"), b"")
     if normalised := normalised_subject(subject):
         keys.append(f"subject:{_sha256(normalised.encode('utf-8', 'replace'))}")
-    parts = re.split(rb"\r?\n\r?\n", raw, maxsplit=1)
-    body = b" ".join(parts[1].split()) if len(parts) > 1 else b""
+    body = _compared_body(raw)
     if len(body) > SHORT_BODY_BYTES:
         keys.append(f"body:{_sha256(body)}")
     return keys or [f"alone:{message_id(raw)}"]
@@ -384,9 +465,13 @@ def _load(
     # The first pass builds the groups, and finds content that has both labels.
     groups = Groups()
     labels: dict[str, set[str]] = {}
+    group_key: dict[str, str] = {}
     for message in _messages(files, root, Counts()):
         labels.setdefault(message.id, set()).add(message.label)
-        groups.join(group_keys(message.raw))
+        if message.id not in group_key:
+            keys = group_keys(message.raw)
+            groups.join(keys)
+            group_key[message.id] = keys[0]
     seen: set[str] = set()
     for message in _messages(files, root, counts):
         if len(labels[message.id]) > 1:
@@ -395,7 +480,7 @@ def _load(
             counts.duplicates[message.source] += 1
         else:
             seen.add(message.id)
-            group = groups.find(group_keys(message.raw)[0])
+            group = groups.find(group_key[message.id])
             side = split_of(group)
             counts.groups[message.label, group] += 1
             counts.kept[message.source, message.label, message.era, side] += 1

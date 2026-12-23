@@ -95,15 +95,9 @@ def web(monkeypatch):
         fake.asked.append(request.full_url)
         return fake.replies[request.full_url]()
 
-    class Https(urllib.request.HTTPSHandler):
-        https_open = answer
-
-    class Http(urllib.request.HTTPHandler):
-        http_open = answer
-
-    no_proxy = urllib.request.ProxyHandler({})
-    opener = urllib.request.build_opener(no_proxy, Https, Http)
-    monkeypatch.setattr(urllib.request, "_opener", opener)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", answer)
+    monkeypatch.setattr(urllib.request.HTTPHandler, "http_open", answer)
     monkeypatch.setattr(get_datasets.time, "sleep", lambda seconds: None)
     return fake
 
@@ -224,7 +218,7 @@ def test_hostile_archive_members_are_skipped_and_write_nothing(corpus, tmp_path)
 
 def test_a_missing_bsdtar_is_a_clear_error(corpus, tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
-    corpus.add("a.7z", b"stand-in", kind="7z")
+    corpus.add("a.7z", b"7z\xbc\xaf\x27\x1c", kind="7z")
     with pytest.raises(DatasetError, match="bsdtar is needed"):
         corpus.tuning()
 
@@ -371,7 +365,7 @@ def test_the_body_limit_is_40_bytes_after_evening_out_spaces():
     assert body_key("x" * 30 + " \n " + "y" * 30) == body_key("x" * 30 + " " + "y" * 30)
 
 
-@pytest.mark.parametrize("subject", ["", "   ", "Re:", "Fwd: Re: [list]", "123 !?"])
+@pytest.mark.parametrize("subject", ["", "   ", "Re:", "Fwd: Re: []", "123 !?"])
 def test_messages_with_an_empty_subject_are_spread_over_both_sides(corpus, subject):
     mails = [mail(subject, f"Hi {number}") for number in range(60)]
     corpus.add("a.tar.bz2", numbered(mails))

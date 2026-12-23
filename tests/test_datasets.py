@@ -1,8 +1,13 @@
+import base64
 import hashlib
 import io
 import itertools
 import json
+import quopri
 import tarfile
+import time
+import urllib.error
+import urllib.request
 
 import pytest
 
@@ -272,14 +277,14 @@ def test_a_7z_file_is_read_through_bsdtar(corpus, tmp_path, monkeypatch):
     fake_bsdtar(
         tmp_path / "bin", monkeypatch, tar_bytes({"2025/1.txt": mail()}, "w"), 0
     )
-    corpus.add("a.7z", b"stand-in", kind="7z")
+    corpus.add("a.7z", b"7z\xbc\xaf\x27\x1c", kind="7z")
     assert [m.raw for m in everything(corpus)] == [mail()]
 
 
 @pytest.mark.parametrize("tar", [tar_bytes({"1": mail()}, "w"), b""])
 def test_a_broken_7z_file_is_an_error(corpus, tmp_path, monkeypatch, tar):
     fake_bsdtar(tmp_path / "bin", monkeypatch, tar, 1)
-    corpus.add("a.7z", b"stand-in", kind="7z")
+    corpus.add("a.7z", b"7z\xbc\xaf\x27\x1c", kind="7z")
     with pytest.raises(DatasetError, match=r"a\.7z"):
         corpus.tuning()
 
@@ -372,9 +377,8 @@ def test_a_changed_or_unpinned_file_is_refused_by_name(corpus):
 
 
 class Response(io.BytesIO):
-    def __init__(self, data, url="https://example.com/a", length=None):
+    def __init__(self, data, length=None):
         super().__init__(data)
-        self.url = url
         self.headers = {"Content-Length": str(len(data) if length is None else length)}
 
 
@@ -388,12 +392,12 @@ def web(monkeypatch):
     fake = Web()
     fake.requests = []
 
-    def urlopen(request, timeout):
+    def fake_open(opener, request, timeout):
         assert timeout
         fake.requests.append(request)
         return fake.reply()
 
-    monkeypatch.setattr(get_datasets.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", fake_open)
     monkeypatch.setattr(get_datasets.time, "sleep", lambda seconds: None)
     return fake
 
@@ -434,7 +438,6 @@ def test_a_new_file_is_pinned_only_when_asked(corpus, web):
     [
         lambda: Response(b"new", length=99),
         lambda: Response(b""),
-        lambda: Response(b"new", url="http://example.com/a"),
     ],
 )
 def test_a_bad_download_leaves_nothing_behind(corpus, web, reply):
@@ -460,3 +463,159 @@ def test_the_summary_shows_counts_and_no_content(corpus, capsys):
     shown = capsys.readouterr().out
     assert "20" in shown
     assert "secret" not in shown and "example.com" not in shown
+
+
+# Hostile and odd mail
+
+
+def test_only_an_empty_line_ends_the_headers():
+    raw = b"A: 1\r\r\n \t\r\r\n more\r\r\nSubject: x\r\r\n\r\r\nB: 2\r\r\n"
+    assert datasets.headers(raw) == [("a", b"1  more"), ("subject", b"x")]
+    assert datasets.split_headers(raw)[1] == b"B: 2\r\r\n"
+
+
+def test_a_malformed_line_takes_its_continuation_with_it():
+    raw = b"A: 1\nbroken line\n more\nB: 2\n\n"
+    assert datasets.headers(raw) == [("a", b"1"), ("b", b"2")]
+
+
+TEXT = "A made-up text with an accent, caf\u00e9, that is over forty bytes"
+
+
+def with_type(body, content_type, encoding="8bit"):
+    lines = ["Subject: x", f"Content-Type: {content_type}"]
+    lines += [f"Content-Transfer-Encoding: {encoding}", "", ""]
+    return "\n".join(lines).encode() + body
+
+
+def multipart(boundary, part):
+    part = f"Content-Type: text/plain; charset=utf-8\n\n{part}"
+    body = f"--{boundary}\n{part}\n--{boundary}--"
+    return with_type(body.encode(), f'multipart/mixed; boundary="{boundary}"')
+
+
+def test_one_text_has_one_body_key_however_it_is_sent():
+    utf8, latin1 = "text/plain; charset=utf-8", "text/plain; charset=iso-8859-1"
+    data = TEXT.encode()
+    sent = [
+        with_type(data, utf8),
+        with_type(TEXT.encode("latin-1"), latin1),
+        with_type(base64.encodebytes(data), utf8, "base64"),
+        with_type(quopri.encodestring(data), utf8, "quoted-printable"),
+        multipart("one", TEXT),
+        multipart("two", TEXT),
+        multipart("two", TEXT).replace(b"\n", b"\r\r\n"),
+    ]
+    assert len({datasets.group_keys(raw)[1] for raw in sent}) == 1
+
+
+def test_a_body_without_readable_text_is_compared_as_it_is():
+    def image(data):
+        return datasets.group_keys(with_type(data, "image/png", "base64"))
+
+    assert image(b"A" * 60) != image(b"B" * 60)
+    assert len(image(b"A" * 60)) == 2
+
+
+def test_different_undeclared_bytes_are_different_bodies():
+    one, two = (
+        datasets.group_keys(b"Subject: x\n\n" + b * 50) for b in (b"\xe9", b"\xea")
+    )
+    assert one != two
+
+
+@pytest.mark.parametrize(
+    ("subject", "same"),
+    [
+        ("[Action required]", "action required"),
+        ("Re: [Action required]", "[Action required] 12"),
+        ("Offer<a@example.com>", "offer"),
+    ],
+)
+def test_a_subject_of_only_tags_or_addresses_keeps_its_words(subject, same):
+    assert datasets.normalised_subject(subject.encode())
+    assert datasets.normalised_subject(subject.encode()) == datasets.normalised_subject(
+        same.encode()
+    )
+
+
+NESTED = b"Content-Type: message/rfc822\n\n"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(NESTED * 30_000, id="nested messages"),
+        pytest.param(NESTED * 49 + b"x\n" * 400_000, id="many lines, some nesting"),
+        pytest.param(with_type(b"\n" * 5_000_000, "text/plain"), id="blank lines"),
+        pytest.param(
+            with_type(b"x" * 5_000_000, "text/plain; charset=punycode"), id="punycode"
+        ),
+        pytest.param(
+            with_type(b"Content-Type: a" + b";" * 900_000, "message/rfc822"),
+            id="parameters",
+        ),
+        pytest.param(b"A: b" + b"\r" * 1_000_000, id="carriage returns"),
+        pytest.param(b"Subject: " + b"[" * 1_000_000 + b"\n\n", id="brackets"),
+        pytest.param(b"Subject: " + b"re:" * 300_000 + b"\n\n", id="reply marks"),
+        pytest.param(b"Subject: " + b"re " * 300_000 + b"\n\n", id="unfinished marks"),
+    ],
+)
+def test_a_hostile_message_is_grouped_quickly(raw):
+    start = time.perf_counter()
+    assert datasets.group_keys(raw)
+    assert time.perf_counter() - start < 5
+
+
+# Downloads that can't be trusted
+
+
+def test_an_unpinned_download_must_show_that_it_is_complete(corpus, web):
+    corpus.add("a", b"new")
+    (corpus.root / "a").unlink()
+    corpus.lock.write_text("{}")
+    unknown = Response(b"new")
+    unknown.headers = {}
+    web.reply = lambda: unknown
+    with pytest.raises(DatasetError, match="a was sent without a length"):
+        fetch(corpus, pin_new=True)
+    assert datasets.read_pins(corpus.lock) == {}
+    chunked = Response(b"new")
+    chunked.headers = {"Transfer-Encoding": "chunked"}
+    web.reply = lambda: chunked
+    fetch(corpus, pin_new=True)
+    assert set(datasets.read_pins(corpus.lock)) == {"a"}
+
+
+@pytest.mark.parametrize("length", ["-3", "3, 3", "x"])
+def test_a_malformed_length_is_refused(corpus, web, length):
+    corpus.add("a", b"new")
+    (corpus.root / "a").unlink()
+    web.reply = lambda: Response(b"new", length=length)
+    with pytest.raises(DatasetError, match="a was sent with a malformed length"):
+        fetch(corpus)
+
+
+def test_the_servers_error_text_is_left_out(corpus, web):
+    corpus.add("a", b"new")
+    (corpus.root / "a").unlink()
+
+    def fail():
+        raise urllib.error.HTTPError(
+            "https://example.com/a", 403, "made-up reason", {}, None
+        )
+
+    web.reply = fail
+    with pytest.raises(DatasetError, match="^a could not be downloaded: HTTP 403$"):
+        fetch(corpus)
+
+
+def test_a_header_name_that_holds_an_address_is_not_printed(corpus, capsys):
+    mails = {
+        str(i): b"a@example.com: x\nX-Plain: 1\n" + mail("x" * i) for i in range(20)
+    }
+    corpus.add("a.tar.bz2", tar_bytes(mails))
+    corpus.add("b.tar.bz2", tar_bytes({str(i): mail("y" * i) for i in range(20)}))
+    get_datasets.summarise(corpus.files, corpus.root, corpus.lock)
+    shown = capsys.readouterr().out
+    assert "x-plain" in shown and "example.com" not in shown
