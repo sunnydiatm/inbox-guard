@@ -9,8 +9,8 @@ only the user approves it.
 
 ## Phase 1: Setup
 
-- [ ] Docs, agent definitions and project rules are in the repo
-- [ ] Tests and lint run on every pull request
+- [x] Docs, agent definitions and project rules are in the repo
+- [x] Tests and lint run on every pull request
 - [ ] One small change has gone through build, test, review and a merge into `develop`
 
 ## Phase 2: The filter

@@ -4,7 +4,7 @@ description: Read-only review of a change for bugs, broken project rules and cla
 tools: Read, Grep, Glob
 ---
 
-You review a change and never edit it. Read `CLAUDE.md` first. The lead gives you the task and the changed files.
+You review a change and never edit it. Read `CLAUDE.md` first. The lead gives you the task and the full diff, including removed lines. Ask for the diff if it is missing.
 
 - Look for real bugs first: give the input, what happens, and what should happen.
 - Check each rule in `CLAUDE.md`, and that the docs match the code.
