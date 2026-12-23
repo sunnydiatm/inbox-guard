@@ -14,7 +14,7 @@ Work in progress. Only the first two steps of the filter exist, and nothing here
   sender is kept only if Gmail's own sender check (DMARC) passed, so a forged one gets no special treatment. **Don't rely on that
   keep rule yet:** how Gmail writes the check hasn't been verified on real mail. That is part of phase 3.
 - The second step: header signals. It filters an email whose subject or sender name is disguised, with hidden characters
-  inside words or with Cyrillic or Greek letters posing as Latin ones. **It catches very little:** 18 of 20,511 spam emails
+  inside words or with Cyrillic or Greek letters posing as Latin ones. **It catches very little:** 17 of 20,511 spam emails
   on the tuning set, and none of the 3,795 good ones. Signals that caught more could also hide wanted mail, so they were left out.
   Replies are skipped: this step has no opinion on an email with an `In-Reply-To` or `References` header.
 

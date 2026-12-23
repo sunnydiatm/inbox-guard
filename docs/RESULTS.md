@@ -68,7 +68,7 @@ Split: tuning
 
 Scored: 3,795 good and 20,511 spam
 
-Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.09%. Unsure: 100.00% of good and 99.91% of spam
+Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.08%. Unsure: 100.00% of good and 99.92% of spam
 
 | Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
 |---|---|---|---|---|---|---|---|
@@ -77,10 +77,10 @@ Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.09%. Uns
 | spamassassin-easy | old | 0 of 2,005, 0.00% (0.00% to 0.19%) | - | 2,005 | - | 0 | - |
 | spamassassin-hard | old | 0 of 121, 0.00% (0.00% to 3.08%) | - | 121 | - | 0 | - |
 | spamassassin-spam | old | - | 0 of 900, 0.00% (0.00% to 0.43%) | - | 900 | - | 0 |
-| untroubled | recent | - | 17 of 19,155, 0.09% (0.06% to 0.14%) | - | 19,138 | - | 0 |
-| All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 18 of 20,511, 0.09% (0.06% to 0.14%) | 3,795 | 20,493 | 0 | 0 |
+| untroubled | recent | - | 16 of 19,155, 0.08% (0.05% to 0.14%) | - | 19,139 | - | 0 |
+| All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 17 of 20,511, 0.08% (0.05% to 0.13%) | 3,795 | 20,494 | 0 | 0 |
 
-Run: 2026-12-23, commit 2919f45, no uncommitted changes
+Run: 2026-12-23, commit 34ac271, no uncommitted changes
 
 ## Filter: lists+headers
 
@@ -88,7 +88,7 @@ Split: tuning
 
 Scored: 3,795 good and 20,511 spam
 
-Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.09%. Unsure: 100.00% of good and 99.91% of spam
+Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.08%. Unsure: 100.00% of good and 99.92% of spam
 
 | Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
 |---|---|---|---|---|---|---|---|
@@ -97,17 +97,19 @@ Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.09%. Uns
 | spamassassin-easy | old | 0 of 2,005, 0.00% (0.00% to 0.19%) | - | 2,005 | - | 0 | - |
 | spamassassin-hard | old | 0 of 121, 0.00% (0.00% to 3.08%) | - | 121 | - | 0 | - |
 | spamassassin-spam | old | - | 0 of 900, 0.00% (0.00% to 0.43%) | - | 900 | - | 0 |
-| untroubled | recent | - | 17 of 19,155, 0.09% (0.06% to 0.14%) | - | 19,138 | - | 0 |
-| All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 18 of 20,511, 0.09% (0.06% to 0.14%) | 3,795 | 20,493 | 0 | 0 |
+| untroubled | recent | - | 16 of 19,155, 0.08% (0.05% to 0.14%) | - | 19,139 | - | 0 |
+| All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 17 of 20,511, 0.08% (0.05% to 0.13%) | 3,795 | 20,494 | 0 | 0 |
 
-Run: 2026-12-23, commit 2919f45, no uncommitted changes
+Run: 2026-12-23, commit 34ac271, no uncommitted changes
 
-**`headers` catches almost nothing: 18 of 20,511.** Each signal's own hits:
+**`headers` catches almost nothing: 17 of 20,511.** It skips replies, meaning any email with `In-Reply-To` or `References`. So it really looks at only
+**1,652 of the 3,795 good emails** and 20,466 of the 20,511 spam emails. The 0 good emails filtered are therefore weaker evidence than the
+table suggests: 1,018 of the 1,669 `apache` emails were skipped. Each signal's own hits:
 
 | Signal, in the subject or sender name | apache | spamassassin-easy | spamassassin-hard | nazario | spamassassin-spam | untroubled |
 |---|---|---|---|---|---|---|
 | At least 3 hidden characters inside words | 0 | 0 | 0 | 0 | 0 | 12 |
-| Foreign letters posing as Latin ones | 0 | 0 | 0 | 1 | 0 | 5 |
+| Foreign letters posing as Latin ones | 0 | 0 | 0 | 1 | 0 | 4 |
 
 Tried and rejected, mostly because honest mail in a real inbox does the same ([Decisions](DECISIONS.md) has the reasons):
 
@@ -126,5 +128,6 @@ Tried and rejected, mostly because honest mail in a real inbox does the same ([D
 | Subject mostly in capitals | 5 | 478 |
 | Bold or script letters from the mathematical alphabet | 0 | 18 |
 
-The signals were chosen on this same set, so these scores are somewhat optimistic. No good email was hit, but with 3,795 good emails the
+The signals were chosen on this same set, so these scores are somewhat optimistic. The look-alike rule was
+narrowed after a first run that caught 18, because it would have filtered honest Russian mail. No good email was hit, but with 3,795 good emails the
 true rate could still be up to 0.10%, and the set has no recent personal mail.
