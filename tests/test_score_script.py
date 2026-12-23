@@ -105,7 +105,7 @@ def test_an_unknown_filter_is_a_one_line_error(corpus, capfd):
     assert run(corpus, name="no-such-filter") == 1
     out, err = capfd.readouterr()
     assert out == ""
-    assert err == "Failed: unknown filter. Use one of: keep-everything, lists\n"
+    assert err == f"Failed: unknown filter. Use one of: {', '.join(FILTERS)}\n"
 
 
 def test_a_dataset_problem_is_a_one_line_error(corpus, capfd):
