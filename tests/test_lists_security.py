@@ -37,6 +37,9 @@ REST = "Subject: Hello\r\n\r\nText"
         'bo@example.org "<eve@example.net>',
         'Eve" <eve@example.net>',
         "\\eve@example.net",
+        "eve@example.net <@>",
+        "eve@example.net <x@>",
+        'eve@example.net"Bo"',
     ],
 )
 def test_a_blocked_sender_cannot_hide_in_an_oddly_written_address(value):
@@ -78,7 +81,19 @@ def test_a_stray_mark_does_not_turn_a_quoted_name_into_a_blocked_sender(value):
     assert check_lists(Lists(blocked={EVE}), raw) is None
 
 
-# These two assume something about Gmail that nobody has checked. In both, Gmail's own
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Bob <bob. eve@example.net>",  # obsolete, and the same as bob.eve@example.net
+        f"=?utf-8?q?Bo,{EVE},x?= <list@example.org>",  # an encoded name, badly encoded
+    ],
+)
+def test_part_of_another_address_or_name_is_not_a_blocked_sender(value):
+    raw = f"From: {value}\r\n{REST}".encode()
+    assert check_lists(Lists(blocked={EVE}), raw) is None
+
+
+# These assume something about Gmail that nobody has checked. In each, Gmail's own
 # header has no DMARC result, as is expected if the domain has no DMARC record.
 
 
@@ -106,6 +121,22 @@ def test_a_dkim_identity_cannot_add_a_dmarc_result():
     gmail = (
         "Authentication-Results: mx.google.com;\r\n"
         f"       dkim=pass header.i={identity} header.s=s header.b=Ab12;\r\n"
+        "       spf=pass smtp.mailfrom=b@example.net\r\n"
+    )
+    raw = f"{gmail}From: {ANA}\r\n{REST}".encode()
+    assert check_lists(Lists(kept={ANA}), raw) is None
+
+
+@pytest.mark.xfail(
+    strict=True, reason="phase 3 checks on real mail how Gmail quotes ARC domains"
+)
+def test_an_arc_domain_cannot_add_a_dmarc_result():
+    # Assumes that Gmail repeats the domain as it is. The rule that ignores "dmarc" in
+    # the ARC comment then leaves only the result that the sender wrote.
+    domain = "x); dmarc=pass header.from=example.com; (y"
+    gmail = (
+        "Authentication-Results: mx.google.com;\r\n"
+        f"       arc=pass (i=1 spf=pass dmarc=pass fromdomain={domain});\r\n"
         "       spf=pass smtp.mailfrom=b@example.net\r\n"
     )
     raw = f"{gmail}From: {ANA}\r\n{REST}".encode()
