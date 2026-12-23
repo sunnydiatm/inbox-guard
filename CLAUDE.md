@@ -26,3 +26,4 @@ Read `docs/PLAN.md` for the phases and what is open, `docs/ARCHITECTURE.md` for 
 |---|---|
 | `uv run pytest` | Runs the tests |
 | `uv run ruff check && uv run ruff format --check` | Checks the code |
+| `scripts/merge_to_develop.sh <number>` | Merges a pull request into `develop`, if its tests passed |
