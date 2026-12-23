@@ -11,6 +11,7 @@ from collections.abc import Callable
 from functools import partial
 
 from inbox_guard.decision import Decision, Verdict
+from inbox_guard.header_signals import check_headers
 from inbox_guard.lists import Lists, check_lists
 
 Step = Callable[[bytes], Decision | None]
@@ -38,8 +39,12 @@ def first_sure(*steps: Step) -> Callable[[bytes], Decision]:
     return filter_email
 
 
+# Empty, because public email has no owner whose lists could be used.
+_no_lists = partial(check_lists, Lists())
+
 FILTERS: dict[str, Callable[[bytes], Decision]] = {
     "keep-everything": keep_everything,
-    # Empty, because public email has no owner whose lists could be used.
-    "lists": first_sure(partial(check_lists, Lists())),
+    "lists": first_sure(_no_lists),
+    "headers": first_sure(check_headers),
+    "lists+headers": first_sure(_no_lists, check_headers),
 }

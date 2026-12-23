@@ -1,6 +1,11 @@
 """Reads the headers of a raw email. It never fails, whatever the bytes are."""
 
+import codecs
 import re
+from email.errors import MessageError
+from email.header import decode_header
+
+MAX_TEXT_BYTES = 2_000  # of a header that is decoded, as a hostile one can be long
 
 _HEADERS_END = re.compile(rb"^\r*\n", re.MULTILINE)
 HEADER = re.compile(rb"([!-9;-~]+)[ \t]*:(.*)", re.DOTALL)
@@ -28,3 +33,33 @@ def headers(raw: bytes) -> list[tuple[str, bytes]]:
         else:
             lines = []
     return [(name, b" ".join(lines).strip()) for name, lines in found]
+
+
+def decode_bytes(data: bytes, charset: str | None) -> str:
+    """Never fails, and never turns different bytes into the same replacement mark."""
+    for name in (charset, "utf-8"):
+        try:
+            # These two are for domain names, and are slow on long input.
+            if name and codecs.lookup(name).name not in ("idna", "punycode"):
+                return data.decode(name)
+        except (LookupError, ValueError):  # an unknown charset, or bytes that don't fit
+            continue
+    return data.decode("latin-1")
+
+
+def decoded_text(value: bytes) -> str:
+    """A subject or a name with its encoded words decoded. Only the start is read."""
+    text = decode_bytes(value[:MAX_TEXT_BYTES], None)
+    try:
+        parts = decode_header(text)
+    except (MessageError, ValueError):
+        return text
+    decoded = ""
+    for part, charset in parts:
+        if isinstance(part, str):
+            decoded += part
+        elif charset is None:  # how decode_header returns text between encoded words
+            decoded += part.decode("raw-unicode-escape", "replace")
+        else:
+            decoded += decode_bytes(part, charset)
+    return decoded

@@ -5,7 +5,6 @@ and errors name a dataset file, never a message.
 """
 
 import bz2
-import codecs
 import hashlib
 import io
 import json
@@ -16,12 +15,16 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from email.errors import MessageError
-from email.header import decode_header
 from email.parser import BytesParser
 from pathlib import Path
 
-from inbox_guard.headers import HEADER, headers, split_headers
+from inbox_guard.headers import (
+    HEADER,
+    decode_bytes,
+    decoded_text,
+    headers,
+    split_headers,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 DATASETS = REPO / "datasets"
@@ -35,7 +38,7 @@ MAX_MESSAGE_BYTES = 25_000_000
 SHORT_BODY_BYTES = 40  # bodies up to this long don't tie messages together
 
 # Limits that keep a hostile message from taking long to compare.
-MAX_SUBJECT_BYTES = 2_000
+MAX_HEADER_BYTES = 2_000
 MAX_PARSED_BYTES = 1_000_000
 MAX_COMPARED_BYTES = (
     500_000  # less, as the same content can be parsed up to another point
@@ -303,35 +306,6 @@ def message_id(raw: bytes) -> str:
     return _sha256(raw.replace(b"\r\n", b"\n").rstrip(b"\n"))
 
 
-def _decode(data: bytes, charset: str | None) -> str:
-    """Never fails, and never turns different bytes into the same replacement mark."""
-    for name in (charset, "utf-8"):
-        try:
-            # These two are for domain names, and are slow on long input.
-            if name and codecs.lookup(name).name not in ("idna", "punycode"):
-                return data.decode(name)
-        except (LookupError, ValueError):  # an unknown charset, or bytes that don't fit
-            continue
-    return data.decode("latin-1")
-
-
-def _decoded_subject(value: bytes) -> str:
-    text = _decode(value[:MAX_SUBJECT_BYTES], None)
-    try:
-        parts = decode_header(text)
-    except (MessageError, ValueError):
-        return text
-    decoded = ""
-    for part, charset in parts:
-        if isinstance(part, str):
-            decoded += part
-        elif charset is None:  # how decode_header returns text between encoded words
-            decoded += part.decode("raw-unicode-escape", "replace")
-        else:
-            decoded += _decode(part, charset)
-    return decoded
-
-
 # A reply or forward marker in common languages, and a mailing list tag.
 _REPLY = r"\s*(?:re|fwd?|aw|wg|sv|antw|tr|rif|res|enc)\s*(?:\[\d+\])?\s*:"
 _REPLIES = re.compile(f"(?:{_REPLY})*")
@@ -344,7 +318,7 @@ def _letters(text: str) -> str:
 
 
 def normalised_subject(subject: bytes) -> str:
-    text = unicodedata.normalize("NFKC", _decoded_subject(subject)).casefold()
+    text = unicodedata.normalize("NFKC", decoded_text(subject)).casefold()
     # Spam often puts the receiver's address in the subject.
     words = text[_REPLIES_AND_TAGS.match(text).end() :].split()
     if letters := _letters("".join(word for word in words if "@" not in word[1:-1])):
@@ -367,7 +341,7 @@ def _decoded_body(raw: bytes) -> bytes:
     kept: dict[str, bytes] = {}
     for name, value in headers(raw):
         if name in ("content-type", "content-transfer-encoding"):
-            kept.setdefault(name, value[:MAX_SUBJECT_BYTES].replace(b"\r", b" "))
+            kept.setdefault(name, value[:MAX_HEADER_BYTES].replace(b"\r", b" "))
     lines = [name.encode() + b": " + value + b"\n" for name, value in kept.items()]
     data = b"".join(lines) + b"\n" + body
     lower = data.lower()
@@ -385,7 +359,7 @@ def _decoded_body(raw: bytes) -> bytes:
                 continue
             content = part.get_payload(decode=True)
             if part.get_content_maintype() == "text":
-                decoded = _decode(content, part.get_content_charset())
+                decoded = decode_bytes(content, part.get_content_charset())
                 text.append(" ".join(decoded.split()).encode("utf-8", "replace"))
             else:
                 other += content.split()
