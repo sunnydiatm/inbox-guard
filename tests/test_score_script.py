@@ -105,7 +105,7 @@ def test_an_unknown_filter_is_a_one_line_error(corpus, capfd):
     assert run(corpus, name="no-such-filter") == 1
     out, err = capfd.readouterr()
     assert out == ""
-    assert err == "Failed: unknown filter. Use one of: keep-everything\n"
+    assert err == "Failed: unknown filter. Use one of: keep-everything, lists\n"
 
 
 def test_a_dataset_problem_is_a_one_line_error(corpus, capfd):
@@ -254,3 +254,72 @@ def test_nothing_a_filter_prints_reaches_the_screen(ending, code, last_error):
     assert "Traceback" not in done.stderr
     assert done.stderr.splitlines()[-1] == last_error
     assert ("**pass**" in done.stdout) is (code == 0)
+
+
+# A second Ctrl-C used to arrive while the first was handled, and print a traceback.
+STOPPED = """
+import os, signal, sys
+sys.path.insert(0, {root!r})
+from inbox_guard import datasets
+from inbox_guard.filters import FILTERS
+
+write = os.write
+
+def interrupted(file, data):
+    if data.startswith((b"Stopped", b"Failed")):
+        raise KeyboardInterrupt
+    return write(file, data)
+
+def stopped(raw):
+    try:
+        raise ValueError("SECRET")
+    except ValueError:
+        {ending}
+
+FILTERS["stopped"] = stopped
+message = datasets.Message("1", b"SECRET", "good", "made-up", "old")
+datasets.load_tuning = lambda root: iter([message])
+sys.argv = ["score.py", "stopped"]
+import runpy
+runpy.run_path({script!r}, run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize(
+    ("ending", "code", "last_error"),
+    [
+        ("os.kill(os.getpid(), signal.SIGINT)", 130, "Stopped by Ctrl-C"),
+        (
+            "os.write = interrupted; os.kill(os.getpid(), signal.SIGINT)",
+            130,
+            "Reading the tuning set",
+        ),
+        ("os.write = interrupted; raise SystemExit", 1, "Reading the tuning set"),
+        (
+            "os.write = interrupted; raise KeyboardInterrupt",
+            1,
+            "Reading the tuning set",
+        ),
+    ],
+)
+def test_a_second_ctrl_c_prints_no_traceback(ending, code, last_error):
+    program = STOPPED.format(
+        root=str(datasets.REPO), script=script.__file__, ending=ending
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True
+    )
+    assert done.stdout == ""
+    assert done.stderr.splitlines()[-1] == last_error
+    assert "SECRET" not in done.stderr
+    assert "Traceback" not in done.stderr
+    assert done.returncode == code
+
+
+@pytest.mark.parametrize(("argument", "code"), [("--help", 0), ("--no-such", 2)])
+def test_help_and_argument_errors_still_print(argument, code):
+    done = subprocess.run(
+        [sys.executable, script.__file__, argument], capture_output=True, text=True
+    )
+    assert done.returncode == code
+    assert "usage: " in done.stdout + done.stderr

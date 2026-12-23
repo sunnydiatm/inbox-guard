@@ -36,3 +36,31 @@ These are requirements for the phases that build each part, and each needs a tes
   API description lists narrower ones, such as `gmail.messages.modify`, which phase 3 tries first. Either way, the mailbox
   code refuses any label outside a fixed list, above all `TRASH` and `SPAM`.
 - **Watch-only is the default.** Moving mail has to be switched on.
+
+## Gmail's sender check
+
+A keep or written-to match trusts the `Authentication-Results` header that Gmail adds. The code expects a format taken from the RFCs
+and from memory, not from real mail. **Until phase 3 has checked these points on real mail, by counts only, a keep match must not be
+relied on:**
+
+- Gmail always adds the header, above everything the sender wrote. This includes imported, fetched, forwarded and Gmail-to-Gmail mail.
+- What happens to an email whose first line is folded. It could continue Gmail's header and add a result to it.
+- How odd envelope senders and DKIM identities are quoted. Without quotes, they could add a result too.
+- Whether the comment after an ARC result contains "dmarc", and in which form. Also how the domains in it are quoted, as a ")" in one
+  could end the comment early.
+- What Gmail writes when a domain has no DMARC record. All three attacks above need a header without a DMARC result.
+- Which results Gmail writes, in which order, and whether any can repeat or come after `dmarc`.
+- How long or odd values are shortened, escaped or dropped, and whether the SPF comment and `smtp.mailfrom` always agree.
+- What Gmail does with mail that holds a bare carriage return or a null byte. With bare CR line endings, a From line in the body, or a
+  From continued after CR LF CR, can be read differently here than by Gmail.
+- Which From Gmail checks if there are several, or if it is malformed.
+- Whether the API returns the headers in their original order, with their original bytes.
+- Whether `header.from` can be the parent of the From domain. The code requires the same domain.
+
+Normal mail can't show how hostile values are written, so this also needs a few made-up test emails, sent by hand.
+
+Three tests hold the attacks: the folded first line, the DKIM identity and the ARC domain. They are marked as expected failures until
+this is settled. Once the real order is known, decide whether to require at most one ARC and one SPF result, and `dmarc` only after
+`spf`.
+
+Even a real pass proves the domain, not the person. Anyone who can send as another user of that domain passes too.

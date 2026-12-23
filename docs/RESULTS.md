@@ -37,3 +37,27 @@ Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.00%. Uns
 | All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 0 of 20,511, 0.00% (0.00% to 0.02%) | 0 | 0 | 0 | 0 |
 
 Run: 2026-12-23, commit 483ef26, no uncommitted changes
+
+## Filter: lists
+
+Split: tuning
+
+Scored: 3,795 good and 20,511 spam
+
+Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.00%. Unsure: 100.00% of good and 100.00% of spam
+
+| Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
+|---|---|---|---|---|---|---|---|
+| apache | recent | 0 of 1,669, 0.00% (0.00% to 0.23%) | - | 1,669 | - | 0 | - |
+| nazario | recent | - | 0 of 456, 0.00% (0.00% to 0.84%) | - | 456 | - | 0 |
+| spamassassin-easy | old | 0 of 2,005, 0.00% (0.00% to 0.19%) | - | 2,005 | - | 0 | - |
+| spamassassin-hard | old | 0 of 121, 0.00% (0.00% to 3.08%) | - | 121 | - | 0 | - |
+| spamassassin-spam | old | - | 0 of 900, 0.00% (0.00% to 0.43%) | - | 900 | - | 0 |
+| untroubled | recent | - | 0 of 19,155, 0.00% (0.00% to 0.02%) | - | 19,155 | - | 0 |
+| All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 0 of 20,511, 0.00% (0.00% to 0.02%) | 3,795 | 20,511 | 0 | 0 |
+
+Run: 2026-12-23, commit f8fc846, no uncommitted changes
+
+**Why `lists` filters nothing:** its lists are empty. Public email has no owner whose block list, keep list or contacts could be used,
+and lists built from the labels would only measure the answers we put in. So this pass says nothing about how good the step is. Made-up
+emails in the tests show that it follows its rules, and the trial week will measure it on real lists.
