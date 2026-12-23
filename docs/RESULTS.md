@@ -10,4 +10,27 @@ chance only, not how much the public email differs from a real inbox. A dash mea
 scored on a **sample** from each source, which is labelled as one: read its rates source by source, because the bottom row is not
 weighted to match the full set. Only spam can be sampled and still give a pass or fail, which needs every good email to be scored.
 
-No scores yet.
+**A pass means something only next to the spam caught.** The first entry is a baseline that keeps all mail. It passes the target and
+catches nothing, so a real filter has to pass and also catch spam.
+
+Each entry is the unchanged output of `uv run python scripts/score.py <filter name>`.
+
+## Filter: keep-everything
+
+Split: tuning
+
+Scored: 3,795 good and 20,511 spam
+
+Target, at most 1 in 200 good emails filtered: **pass**
+
+| Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
+|---|---|---|---|---|---|---|---|
+| apache | recent | 0 of 1,669, 0.00% (0.00% to 0.23%) | - | 0 | - | 0 | - |
+| nazario | recent | - | 0 of 456, 0.00% (0.00% to 0.84%) | - | 0 | - | 0 |
+| spamassassin-easy | old | 0 of 2,005, 0.00% (0.00% to 0.19%) | - | 0 | - | 0 | - |
+| spamassassin-hard | old | 0 of 121, 0.00% (0.00% to 3.08%) | - | 0 | - | 0 | - |
+| spamassassin-spam | old | - | 0 of 900, 0.00% (0.00% to 0.43%) | - | 0 | - | 0 |
+| untroubled | recent | - | 0 of 19,155, 0.00% (0.00% to 0.02%) | - | 0 | - | 0 |
+| All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 0 of 20,511, 0.00% (0.00% to 0.02%) | 0 | 0 | 0 | 0 |
+
+Run: 2026-12-23, commit 6880771, no uncommitted changes
