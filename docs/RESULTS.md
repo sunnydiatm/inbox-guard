@@ -24,7 +24,7 @@ Split: tuning
 
 Scored: 3,795 good and 20,511 spam
 
-Target, at most 1 in 200 good emails filtered: **pass**
+Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.00%. Unsure: 0.00% of good and 0.00% of spam
 
 | Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
 |---|---|---|---|---|---|---|---|
@@ -36,4 +36,4 @@ Target, at most 1 in 200 good emails filtered: **pass**
 | untroubled | recent | - | 0 of 19,155, 0.00% (0.00% to 0.02%) | - | 0 | - | 0 |
 | All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 0 of 20,511, 0.00% (0.00% to 0.02%) | 0 | 0 | 0 | 0 |
 
-Run: 2026-12-23, commit 6880771, no uncommitted changes
+Run: 2026-12-23, commit 483ef26, no uncommitted changes
