@@ -61,3 +61,70 @@ Run: 2026-12-23, commit f8fc846, no uncommitted changes
 **Why `lists` filters nothing:** its lists are empty. Public email has no owner whose block list, keep list or contacts could be used,
 and lists built from the labels would only measure the answers we put in. So this pass says nothing about how good the step is. Made-up
 emails in the tests show that it follows its rules, and the trial week will measure it on real lists.
+
+## Filter: headers
+
+Split: tuning
+
+Scored: 3,795 good and 20,511 spam
+
+Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.09%. Unsure: 100.00% of good and 99.91% of spam
+
+| Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
+|---|---|---|---|---|---|---|---|
+| apache | recent | 0 of 1,669, 0.00% (0.00% to 0.23%) | - | 1,669 | - | 0 | - |
+| nazario | recent | - | 1 of 456, 0.22% (0.04% to 1.23%) | - | 455 | - | 0 |
+| spamassassin-easy | old | 0 of 2,005, 0.00% (0.00% to 0.19%) | - | 2,005 | - | 0 | - |
+| spamassassin-hard | old | 0 of 121, 0.00% (0.00% to 3.08%) | - | 121 | - | 0 | - |
+| spamassassin-spam | old | - | 0 of 900, 0.00% (0.00% to 0.43%) | - | 900 | - | 0 |
+| untroubled | recent | - | 17 of 19,155, 0.09% (0.06% to 0.14%) | - | 19,138 | - | 0 |
+| All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 18 of 20,511, 0.09% (0.06% to 0.14%) | 3,795 | 20,493 | 0 | 0 |
+
+Run: 2026-12-23, commit 2919f45, no uncommitted changes
+
+## Filter: lists+headers
+
+Split: tuning
+
+Scored: 3,795 good and 20,511 spam
+
+Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.09%. Unsure: 100.00% of good and 99.91% of spam
+
+| Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
+|---|---|---|---|---|---|---|---|
+| apache | recent | 0 of 1,669, 0.00% (0.00% to 0.23%) | - | 1,669 | - | 0 | - |
+| nazario | recent | - | 1 of 456, 0.22% (0.04% to 1.23%) | - | 455 | - | 0 |
+| spamassassin-easy | old | 0 of 2,005, 0.00% (0.00% to 0.19%) | - | 2,005 | - | 0 | - |
+| spamassassin-hard | old | 0 of 121, 0.00% (0.00% to 3.08%) | - | 121 | - | 0 | - |
+| spamassassin-spam | old | - | 0 of 900, 0.00% (0.00% to 0.43%) | - | 900 | - | 0 |
+| untroubled | recent | - | 17 of 19,155, 0.09% (0.06% to 0.14%) | - | 19,138 | - | 0 |
+| All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 18 of 20,511, 0.09% (0.06% to 0.14%) | 3,795 | 20,493 | 0 | 0 |
+
+Run: 2026-12-23, commit 2919f45, no uncommitted changes
+
+**`headers` catches almost nothing: 18 of 20,511.** Each signal's own hits:
+
+| Signal, in the subject or sender name | apache | spamassassin-easy | spamassassin-hard | nazario | spamassassin-spam | untroubled |
+|---|---|---|---|---|---|---|
+| At least 3 hidden characters inside words | 0 | 0 | 0 | 0 | 0 | 12 |
+| Foreign letters posing as Latin ones | 0 | 0 | 0 | 1 | 0 | 5 |
+
+Tried and rejected, mostly because honest mail in a real inbox does the same ([Decisions](DECISIONS.md) has the reasons):
+
+| Signal | Good hit, of 3,795 | Spam hit, of 20,511 |
+|---|---|---|
+| No Message-ID | 0 | 414 |
+| No usable From | 0 | 129 |
+| No Date | 0 | 183 |
+| Reply-To at a free mail provider, From elsewhere | 2 | 368 |
+| The same, and no receiver shown | 0 | 60 |
+| The same, and a subject mostly in capitals | 0 | 93 |
+| From and Reply-To at two different free mail providers | 0 | 22 |
+| Sender name holds the receiver's own domain | 0 | 126 |
+| Sender name holds another domain than the address | 27 | 276 |
+| "Re:" without a header that ties it to an earlier email | 158 | 437 |
+| Subject mostly in capitals | 5 | 478 |
+| Bold or script letters from the mathematical alphabet | 0 | 18 |
+
+The signals were chosen on this same set, so these scores are somewhat optimistic. No good email was hit, but with 3,795 good emails the
+true rate could still be up to 0.10%, and the set has no recent personal mail.
