@@ -1,0 +1,19 @@
+[project]
+name = "inbox-guard"
+version = "0.1.0"
+description = "Filters unwanted Gmail in the background, with a chat to control it"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0",
+    "ruff>=0.14",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "SIM", "UP"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

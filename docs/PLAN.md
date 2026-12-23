@@ -1,0 +1,43 @@
+# Plan
+
+Move unwanted email out of a personal Gmail inbox without being asked, and give its owner a chat to see, correct and undo what it did.
+
+Gmail already catches most true spam. This targets what gets through: cold sales, unwanted promotions and scams.
+
+Each phase is one or more pull requests. The user reviews and merges every one.
+
+## Phase 1: Setup
+
+- [ ] Docs, agent definitions and project rules are in the repo
+- [ ] Tests and lint run on every pull request
+- [ ] One small change has gone through build, test, review and the user's merge
+
+## Phase 2: The filter
+
+- [ ] Public email datasets are chosen, with their licences and age noted, and split into tuning and final test sets
+- [ ] Keep and block lists, then header signals, then the model, each scored on its own and together
+- [ ] On the final test set, at most 1 in 200 good emails is filtered. The share of spam caught is reported
+- [ ] Emails that try to instruct the model can't change anything except their own label
+
+## Phase 3: Gmail
+
+- [ ] Labelling and undo work against a fake mailbox
+- [ ] **User:** create the Google sign-in credentials and approve access
+- [ ] It runs on the real inbox in watch-only mode, where it records decisions and moves nothing
+
+## Phase 4: The chat
+
+- [ ] It answers "what did you filter today?", and "why?" for any one email
+- [ ] It can keep or block a sender, and undo a move, after showing exactly what will change
+- [ ] Every command works in a real browser
+
+## Phase 5: The trial
+
+- [ ] One week in watch-only mode, with the user marking mistakes
+- [ ] **User:** decide whether to switch on moving mail
+
+## Known limits
+
+- It runs only while the computer is awake.
+- Public spam datasets are old, so their scores may not match a present-day inbox. The trial week is the real test.
+- A small local model may judge poorly. If phase 2 misses its target, that is reported before any inbox is touched.
