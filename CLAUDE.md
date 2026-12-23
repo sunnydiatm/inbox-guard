@@ -9,7 +9,7 @@ Read `docs/PLAN.md` for the phases and what is open, `docs/ARCHITECTURE.md` for 
 - **The main session is the lead.** The user asked for a multi-agent setup, so for every build task, start the `builder`, `tester`, `reviewer` and `security-checker` agents and follow the loop in `docs/AGENTS.md`. The user doesn't need to ask each time.
 - Work without asking about each step. Stop for the user only for a merge into `main`, a step marked **User** in the plan, a change to the permission settings, or a task that failed 3 rounds.
 - If the user asks for a plan or a document to decide on, write it and wait for their decision before building.
-- Tick off `docs/PLAN.md`, add choices to `docs/DECISIONS.md` and put scores in `docs/RESULTS.md` as part of the task that changes them.
+- Tick off `docs/PLAN.md`, add choices to `docs/DECISIONS.md` and put scores in `docs/RESULTS.md` as part of the task that changes them. Keep `README.md` matching what is built.
 
 ## Rules for every agent
 
