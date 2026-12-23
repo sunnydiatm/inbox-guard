@@ -680,3 +680,25 @@ def test_a_header_name_that_holds_an_address_is_not_printed(corpus, capsys):
     get_datasets.summarise(corpus.files, corpus.root, corpus.lock)
     shown = capsys.readouterr().out
     assert "x-plain" in shown and "example.com" not in shown
+
+
+def test_an_unreadable_dataset_file_is_an_error_that_names_only_the_file(
+    corpus, monkeypatch
+):
+    corpus.add("a.tar", tar_bytes({"1": mail()}))
+
+    def refuse(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(datasets, "sha256_of", refuse)
+    with pytest.raises(DatasetError) as caught:
+        corpus.tuning()
+    assert str(caught.value) == "a.tar could not be read (PermissionError)"
+
+
+@pytest.mark.parametrize("content", [b"{", b"", b"[]", b"\xff\xfe"])
+def test_a_damaged_lock_file_is_an_error_that_names_only_the_file(corpus, content):
+    corpus.add("a.tar", tar_bytes({"1": mail()}))
+    corpus.lock.write_bytes(content)
+    with pytest.raises(DatasetError, match=r"^lock\.json could not be read \(\w+\)$"):
+        corpus.tuning()

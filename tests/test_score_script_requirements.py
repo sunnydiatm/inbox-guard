@@ -293,7 +293,8 @@ def test_sampling_spam_does_not_change_the_verdict(corpus, verdict):
     def target(*arguments):
         done, _ = corpus.run_recording(verdict, *arguments)
         lines = done.stdout.splitlines()
-        return next(line for line in lines if line.startswith("Target"))
+        line = next(line for line in lines if line.startswith("Target"))
+        return line.partition(". Spam caught: ")[0]
 
     expected = "**fail**" if verdict == "FILTER" else "**pass**"
     assert target() == target("--spam-at-most", "1")

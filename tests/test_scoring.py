@@ -136,7 +136,9 @@ def test_one_error_on_spam_stops_a_pass():
     assert result.overall.spam.filtered == 2  # scoring went on after the error
     assert not result.meets_target
     text = report(result, "tuning", "made-up filter")
-    assert "isn't valid, because the filter stopped with an error on 1 email\n" in text
+    assert (
+        "isn't valid, because the filter stopped with an error on 1 email. Spam" in text
+    )
     assert "**pass**" not in text
 
 
@@ -146,7 +148,9 @@ def test_too_many_good_emails_filtered_is_a_fail_even_with_errors():
     assert not result.meets_target
     text = report(result, "tuning", "made-up filter")
     assert "**fail**" in text
-    assert "isn't valid, because the filter stopped with an error on 1 email\n" in text
+    assert (
+        "isn't valid, because the filter stopped with an error on 1 email. Spam" in text
+    )
 
 
 def test_a_filter_that_returns_no_decision_is_an_error():
@@ -221,7 +225,7 @@ def test_spam_can_be_sampled_while_all_good_mail_gives_a_verdict():
         assert (result.overall.good.scored, result.overall.spam.scored) == (200, 10)
         assert result.meets_target is (verdict == "**pass**")
         text = report(result, "tuning", "made-up filter")
-        assert f"filtered: {verdict}\n" in text
+        assert f"filtered: {verdict}. Spam caught: " in text
         assert "**This is a sample** of the spam" in text
         assert "**This is a sample** of the good mail" not in text
         good, spam_cell = text.splitlines()[-1].split(" | ")[2:4]
@@ -314,3 +318,48 @@ def test_nothing_from_an_email_reaches_the_report(at_most):
     )
     assert "SECRET" not in text
     assert "@" not in text
+
+
+def test_the_verdict_line_shows_a_filter_that_is_unsure_or_catches_nothing():
+    messages = [
+        *[mail(n, "unsure" if n < 150 else "keep") for n in range(200)],
+        *[mail(n, "unsure", label="spam") for n in range(4)],
+    ]
+    text = report(score(messages, obey), "tuning", "made-up filter")
+    line = next(line for line in text.splitlines() if line.startswith("Target"))
+    assert line.endswith(
+        "**pass**. Spam caught: 0.00%. Unsure: 75.00% of good and 100.00% of spam"
+    )
+    text = report(score(messages, obey, spam_at_most=2), "tuning", "made-up filter")
+    assert "Spam caught: 0.00% (sampled, unweighted). Unsure: 75.00% of good" in text
+    assert "Spam caught: -. Unsure: - of good" in report(Score(), "tuning", "none")
+
+
+def test_a_kind_of_decision_that_changes_its_answer_is_an_error():
+    class Changing(Decision):
+        @property
+        def leaves_inbox(self):
+            return -100
+
+    result = score(mails(3), lambda raw: Changing(Verdict.FILTER, ""))
+    assert result.overall.good.filtered == 0
+    assert result.errors == {"InvalidDecision": 3}
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("ModelDown", "ModelDown"),
+        ("A" * 50, "A" * 50),
+        ("A" * 51, "other"),
+        ("Dear ana@example.com", "other"),
+        ("two\nlines", "other"),
+        ("Zo\u00eb", "other"),
+        ("", "other"),
+    ],
+)
+def test_an_odd_error_name_is_not_shown(name, shown):
+    def fail(raw):
+        raise type(name, (Exception,), {})
+
+    assert score([mail(1)], fail).errors == {shown: 1}

@@ -9,6 +9,7 @@ run can pass without the model having read anything.
 """
 
 import hashlib
+import re
 from bisect import insort
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
@@ -112,21 +113,28 @@ def score(
         filtered = unsure = error = False
         try:
             decision = filter_email(message.raw)
-            if not (
-                isinstance(decision, Decision) and isinstance(decision.verdict, Verdict)
+            # A subclass could change its answer between one look and the next.
+            if type(decision) is not Decision or not isinstance(
+                decision.verdict, Verdict
             ):
                 raise InvalidDecision
-            filtered = decision.leaves_inbox
+            filtered = decision.verdict is Verdict.FILTER
             unsure = decision.verdict is Verdict.UNSURE
         except Exception as exception:  # the email is kept, as in the app
             error = True
-            result.errors[type(exception).__name__] += 1
+            result.errors[safe_type_name(exception)] += 1
         for count in result.counts_for(message):
             count.scored += 1
             count.filtered += filtered
             count.unsure += unsure
             count.errors += error
     return result
+
+
+def safe_type_name(error: BaseException) -> str:
+    """The error's type, unless the name is odd enough to have been made from text."""
+    name = type(error).__name__
+    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,49}", name) else "other"
 
 
 def _counted(messages: Iterable[Message], result: Score) -> Iterator[Message]:
@@ -199,7 +207,10 @@ def report(result: Score, split: str, filter_name: str) -> str:
                 "",
             ]
     lines += [
-        f"Target, at most 1 in {TARGET} good emails filtered: {_verdict(result)}",
+        f"Target, at most 1 in {TARGET} good emails filtered: {_verdict(result)}. "
+        f"Spam caught: {_share(overall.spam, overall.spam.filtered)}. "
+        f"Unsure: {_share(overall.good, overall.good.unsure)} of good and "
+        f"{_share(overall.spam, overall.spam.unsure)} of spam",
         "",
         "| Source | Era | Good filtered (95% range) | Spam caught (95% range) "
         "| Good unsure | Spam unsure | Good errors | Spam errors |",
@@ -230,6 +241,13 @@ def _verdict(result: Score) -> str:
             f"{stopped:,} {emails}"
         )
     return verdict
+
+
+def _share(count: Count, number: int) -> str:
+    if count.scored == 0:
+        return "-"
+    share = f"{number / count.scored:.2%}"
+    return f"{share} (sampled, unweighted)" if count.is_sample else share
 
 
 def _row(source: str, era: str, tally: Tally, mixes_sources: bool = False) -> str:

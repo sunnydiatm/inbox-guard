@@ -423,7 +423,8 @@ def test_a_sample_of_only_one_label_is_still_labelled():
         "made-up filter",
     )
     assert "**This is a sample**" in text
-    assert verdict_line(text).endswith("**pass**")  # every good email was scored
+    # Every good email was scored, so there is a verdict.
+    assert "**pass**. Spam caught: 100.00% (sampled, unweighted)." in verdict_line(text)
     total = table(text)[-1]
     assert " to " in total["Good filtered (95% range)"]
     assert "sampled, unweighted" in total["Spam caught (95% range)"]

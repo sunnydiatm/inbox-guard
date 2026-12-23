@@ -1,5 +1,6 @@
 import re
 import subprocess
+import sys
 from datetime import date
 
 import pytest
@@ -35,10 +36,10 @@ def run(corpus, *arguments, name="keep-everything"):
     return script.main([name, "--datasets", str(corpus.root), *arguments])
 
 
-def test_the_baseline_keeps_everything_and_names_itself(corpus, capsys):
+def test_the_baseline_keeps_everything_and_names_itself(corpus, capfd):
     tuning = corpus_labels(corpus)
     assert run(corpus) == 0
-    out = capsys.readouterr().out
+    out = capfd.readouterr().out
     assert out.startswith("## Filter: keep-everything\n\nSplit: tuning\n")
     assert f"Scored: {tuning['good']} good and {tuning['spam']} spam" in out
     assert f"0 of {tuning['good']}, 0.00%" in out
@@ -79,16 +80,16 @@ def test_the_script_never_loads_the_final_test_set(corpus, monkeypatch):
     assert not held_back & set(seen)
 
 
-def test_the_script_has_no_option_for_another_split(capsys):
+def test_the_script_has_no_option_for_another_split(capfd):
     with pytest.raises(SystemExit):
         script.main(["--help"])
-    options = set(re.findall(r"--[a-z-]+", capsys.readouterr().out))
+    options = set(re.findall(r"--[a-z-]+", capfd.readouterr().out))
     assert options == {"--help", "--spam-at-most", "--datasets"}
 
 
-def test_spam_can_be_sampled(corpus, capsys):
+def test_spam_can_be_sampled(corpus, capfd):
     assert run(corpus, "--spam-at-most", "3") == 0
-    out = capsys.readouterr().out
+    out = capfd.readouterr().out
     assert "**This is a sample** of the spam, with at most 3 messages" in out
     assert f"Scored: {corpus_labels(corpus)['good']} good and 3 of " in out
 
@@ -100,24 +101,24 @@ def test_a_bad_limit_is_refused(corpus, limit):
     assert stopped.value.code
 
 
-def test_an_unknown_filter_is_a_one_line_error(corpus, capsys):
+def test_an_unknown_filter_is_a_one_line_error(corpus, capfd):
     assert run(corpus, name="no-such-filter") == 1
-    out, err = capsys.readouterr()
+    out, err = capfd.readouterr()
     assert out == ""
     assert err == "Failed: unknown filter. Use one of: keep-everything\n"
 
 
-def test_a_dataset_problem_is_a_one_line_error(corpus, capsys):
+def test_a_dataset_problem_is_a_one_line_error(corpus, capfd):
     (corpus.root / "good.tar").unlink()
     assert run(corpus) == 1
-    out, err = capsys.readouterr()
+    out, err = capfd.readouterr()
     assert out == ""
     assert err.splitlines()[-1].startswith("Failed: good.tar is missing")
     assert str(corpus.root) not in err
 
 
 def test_progress_is_counts_on_stderr_and_nothing_private_is_printed(
-    corpus, capsys, monkeypatch
+    corpus, capfd, monkeypatch
 ):
     def crash(raw):
         raise RuntimeError(raw)
@@ -125,7 +126,7 @@ def test_progress_is_counts_on_stderr_and_nothing_private_is_printed(
     monkeypatch.setattr(script, "PROGRESS_SECONDS", 0)
     monkeypatch.setitem(FILTERS, "crash", crash)
     assert run(corpus, name="crash") == 0
-    out, err = capsys.readouterr()
+    out, err = capfd.readouterr()
     total = sum(corpus_labels(corpus).values())
     assert err.splitlines()[-1] == f"Scoring email {total}"
     assert "Scoring" not in out
@@ -150,3 +151,106 @@ def test_a_missing_git_does_not_stop_the_run(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fail)
     assert script.describe_run() == f"Run: {date.today()}, commit unknown"
+
+
+def test_a_user_setting_cannot_hide_a_new_file(tmp_path, monkeypatch):
+    def git(*arguments):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        command = ["git", "-C", str(tmp_path), *identity, *arguments]
+        subprocess.run(command, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "status.showUntrackedFiles", "no")
+    git("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "made up")
+    monkeypatch.setattr(datasets, "REPO", tmp_path)
+    assert script.describe_run().endswith(", no uncommitted changes")
+    (tmp_path / "new.py").write_text("")
+    assert script.describe_run().endswith(", with uncommitted changes")
+
+
+def test_ctrl_c_and_unexpected_errors_while_reading_are_one_fixed_line(
+    monkeypatch, capfd
+):
+    def stop_with(error):
+        def load(root):
+            raise error
+
+        monkeypatch.setattr(datasets, "load_tuning", load)
+        code = script.main(["keep-everything"])
+        out, err = capfd.readouterr()
+        assert out == ""
+        return code, err.splitlines()[1:]
+
+    assert stop_with(KeyboardInterrupt("SECRET")) == (130, ["Stopped by Ctrl-C"])
+    assert stop_with(OSError("SECRET")) == (1, ["Failed: OSError"])
+
+
+# Run as a program, because threads, __del__ and exit can't be seen from inside pytest.
+NOISY = """
+import atexit, logging, os, subprocess, sys, threading, time, warnings
+sys.path.insert(0, {root!r})
+from inbox_guard import datasets
+from inbox_guard.decision import Decision, Verdict
+from inbox_guard.filters import FILTERS
+
+class Leaky:
+    def __del__(self):
+        raise ValueError("SECRET-DEL")
+
+def crash():
+    raise ValueError("SECRET-THREAD")
+
+def late():
+    time.sleep(0.3)
+    print("SECRET-LATE", file=sys.stderr, flush=True)
+
+kept = []
+early = logging.StreamHandler(sys.stderr)  # holds the real stream
+
+def noisy(raw):
+    print("SECRET-OUT")
+    print("SECRET-ERR", file=sys.stderr)
+    sys.__stdout__.write("SECRET-BUFFERED")
+    os.write(1, b"SECRET-FD")
+    os.write(2, b"SECRET-FD")
+    logging.warning("SECRET-LOG")
+    early.emit(logging.makeLogRecord(dict(msg="SECRET-HANDLER")))
+    warnings.warn("SECRET-WARNING")
+    subprocess.run([sys.executable, "-c", "print('SECRET-CHILD')"])
+    Leaky()
+    kept.append(Leaky())
+    atexit.register(print, "SECRET-EXIT")
+    thread = threading.Thread(target=crash)
+    thread.start()
+    thread.join()
+    threading.Thread(target=late).start()
+    {ending}
+
+FILTERS["noisy"] = noisy
+message = datasets.Message("1", b"SECRET", "good", "made-up", "old")
+datasets.load_tuning = lambda root: iter([message])
+sys.argv = ["score.py", "noisy"]
+import runpy
+runpy.run_path({script!r}, run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize(
+    ("ending", "code", "last_error"),
+    [
+        ("return Decision(Verdict.KEEP, '')", 0, "Reading the tuning set"),
+        ("raise KeyboardInterrupt", 130, "Stopped by Ctrl-C"),
+        ("held = Leaky(); raise SystemExit('SECRET')", 1, "Failed: SystemExit"),
+    ],
+)
+def test_nothing_a_filter_prints_reaches_the_screen(ending, code, last_error):
+    root = str(datasets.REPO)
+    program = NOISY.format(root=root, script=script.__file__, ending=ending)
+    done = subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True
+    )
+    assert done.returncode == code
+    assert "SECRET" not in done.stdout + done.stderr
+    assert "Traceback" not in done.stderr
+    assert done.stderr.splitlines()[-1] == last_error
+    assert ("**pass**" in done.stdout) is (code == 0)

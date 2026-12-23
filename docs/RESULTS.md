@@ -13,7 +13,10 @@ weighted to match the full set. Only spam can be sampled and still give a pass o
 **A pass means something only next to the spam caught.** The first entry is a baseline that keeps all mail. It passes the target and
 catches nothing, so a real filter has to pass and also catch spam.
 
-Each entry is the unchanged output of `uv run python scripts/score.py <filter name>`.
+The line with the target therefore also shows the spam caught and the share of emails the filter was unsure about.
+
+Each entry is the unchanged output of `uv run python scripts/score.py <filter name>`, with any options it was given. A limit on spam
+shows in the entry as a sample. The datasets folder doesn't, and can't change a score, because every file is checked.
 
 ## Filter: keep-everything
 
