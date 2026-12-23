@@ -47,7 +47,8 @@ relied on:**
 - What happens to an email whose first line is folded. It could continue Gmail's header and add a result to it.
 - How odd envelope senders and DKIM identities are quoted. Without quotes, they could add a result too.
 - What Gmail writes when a domain has no DMARC record. Both attacks above need a header without a DMARC result.
-- Whether the comment after an ARC result contains "dmarc", and in which form.
+- Whether the comment after an ARC result contains "dmarc", and in which form. Also how the domains in it are quoted, as a ")" in one
+  could end the comment early.
 - Which From Gmail checks if there are several, or if it is malformed.
 - Whether the API returns the headers in their original order, with their original bytes.
 - Whether `header.from` can be the parent of the From domain. The code requires the same domain.
