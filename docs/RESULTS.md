@@ -56,7 +56,7 @@ Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 0.00%. Uns
 | untroubled | recent | - | 0 of 19,155, 0.00% (0.00% to 0.02%) | - | 19,155 | - | 0 |
 | All |  | 0 of 3,795, 0.00% (0.00% to 0.10%) | 0 of 20,511, 0.00% (0.00% to 0.02%) | 3,795 | 20,511 | 0 | 0 |
 
-Run: 2026-12-23, commit c6b7705, no uncommitted changes
+Run: 2026-12-23, commit f8fc846, no uncommitted changes
 
 **Why `lists` filters nothing:** its lists are empty. Public email has no owner whose block list, keep list or contacts could be used,
 and lists built from the labels would only measure the answers we put in. So this pass says nothing about how good the step is. Made-up
