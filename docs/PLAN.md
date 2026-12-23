@@ -15,7 +15,7 @@ only the user approves it.
 
 ## Phase 2: The filter
 
-- [ ] Public email datasets are chosen, with their licences and age noted, and split into tuning and final test sets
+- [x] Public email datasets are chosen, with their licences and age noted, and split into tuning and final test sets
 - [ ] Keep and block lists, then header signals, then the model, each scored on its own and together on the tuning set
 - [ ] On the final test set, at most 1 in 200 good emails is filtered. The share of spam caught is reported
 - [ ] Emails that try to instruct the model can't change anything except their own label
@@ -42,5 +42,6 @@ only the user approves it.
 ## Known limits
 
 - It runs only while the computer is awake.
-- Public spam datasets are old, so their scores may not match a present-day inbox. The trial week is the real test.
+- The test spam is mostly recent, but the good personal mail is from 2002, and the recent good mail is all from mailing lists.
+  Scores may not match a present-day inbox. The trial week is the real test.
 - A small local model may judge poorly. If phase 2 misses its target, that is reported before any inbox is touched.
