@@ -114,11 +114,11 @@ def score(
         try:
             decision = filter_email(message.raw)
             # A subclass could change its answer between one look and the next.
-            if type(decision) is not Decision or not isinstance(
-                decision.verdict, Verdict
+            if type(decision) is not Decision or not any(
+                decision.verdict is verdict for verdict in Verdict
             ):
                 raise InvalidDecision
-            filtered = decision.verdict is Verdict.FILTER
+            filtered = decision.leaves_inbox  # the rule that the app uses
             unsure = decision.verdict is Verdict.UNSURE
         except Exception as exception:  # the email is kept, as in the app
             error = True

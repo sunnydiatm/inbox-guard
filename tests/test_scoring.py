@@ -363,3 +363,15 @@ def test_an_odd_error_name_is_not_shown(name, shown):
         raise type(name, (Exception,), {})
 
     assert score([mail(1)], fail).errors == {shown: 1}
+
+
+def test_a_made_up_member_of_verdict_is_an_error():
+    fake = str.__new__(Verdict, "filter")
+    assert isinstance(fake, Verdict)
+    result = score(mails(3), lambda raw: Decision(fake, ""))
+    assert result.errors == {"InvalidDecision": 3}
+
+
+def test_filtered_mail_is_counted_with_the_rule_that_the_app_uses(monkeypatch):
+    monkeypatch.setattr(Decision, "leaves_inbox", True)
+    assert score(mails(3), obey).overall.good.filtered == 3

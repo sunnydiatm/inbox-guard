@@ -3,10 +3,14 @@
 Usage: uv run python scripts/score.py <filter name> [--spam-at-most N] [--datasets DIR]
 
 It can't score the final test set, on purpose. That is a separate step.
+
+Exit code 0 means that the scoring finished, not that the filter passed. Read the report
+for that. 1 means that it failed, 2 that the arguments were wrong, and 130 Ctrl-C.
 """
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -14,6 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import date
 from pathlib import Path
+from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -133,7 +138,7 @@ def run(options: argparse.Namespace, screen: Screen) -> int:
     return 1
 
 
-def main(arguments: list[str] | None = None) -> int:
+def read_options(arguments: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Score a filter on the tuning set.")
     parser.add_argument("filter", help=f"one of: {', '.join(FILTERS)}")
     parser.add_argument(
@@ -149,11 +154,38 @@ def main(arguments: list[str] | None = None) -> int:
         metavar="DIR",
         help="the folder that holds the downloaded datasets",
     )
-    options = parser.parse_args(arguments)
+    return parser.parse_args(arguments)
+
+
+def main(arguments: list[str] | None = None) -> int:
+    options = read_options(arguments)
     with silence() as screen:
         return run(options, screen)
 
 
+def run_as_program() -> NoReturn:
+    """Like main, but the process ends while it is still silenced.
+
+    So nothing the filter left behind can print on the way out, and neither can a
+    traceback, which could quote an email.
+    """
+    options = read_options()
+    with silence() as screen:
+        code = 1
+
+        def stop(*_) -> NoReturn:
+            """Ends at once on Ctrl-C, so there is no time for a second one."""
+            try:
+                screen.tell("Stopped by Ctrl-C")
+            finally:
+                os._exit(130)
+
+        try:
+            signal.signal(signal.SIGINT, stop)
+            code = run(options, screen)
+        finally:
+            os._exit(code)
+
+
 if __name__ == "__main__":
-    # Ends at once, so that nothing the filter left behind can print on the way out.
-    os._exit(main())
+    run_as_program()
