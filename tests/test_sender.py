@@ -357,7 +357,18 @@ def test_nothing_raises_on_malformed_input():
         "@",
         ". ",
     ]
-    + ["(x)", '"a"', "<a@b.c", "; arc=pass (", "\u0300\u0316", "\rFrom: a@b.c"],
+    + [
+        "(x)",
+        '"a"',
+        "<a@b.c",
+        "; arc=pass (",
+        "\u0300\u0316",
+        "\rFrom: a@b.c",
+        "=?a",
+        "=?a?q?b?= ",
+        "<x>",
+        "\rX",
+    ],
 )
 def test_long_hostile_headers_are_read_quickly(piece):
     started = time.monotonic()

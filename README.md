@@ -10,9 +10,9 @@ Work in progress. Only the first step of the filter exists, and nothing here con
 - Downloading public email datasets, checking them, and splitting them into a tuning set and a final test set.
 - Scoring a filter on the tuning set.
 - The first step of the filter: your block list, your keep list and the people you have written to. An email that names a
-  blocked address as its sender is filtered, even if the sender is forged or oddly written. One from a trusted sender is kept only
-  if Gmail's own sender check (DMARC) passed, so a forged one gets no special treatment. **Don't rely on that keep rule yet:** how
-  Gmail writes the check hasn't been verified on real mail. That is part of phase 3.
+  blocked address as its sender is filtered, even if the sender is forged, and in most odd spellings. One from a trusted
+  sender is kept only if Gmail's own sender check (DMARC) passed, so a forged one gets no special treatment. **Don't rely on that
+  keep rule yet:** how Gmail writes the check hasn't been verified on real mail. That is part of phase 3.
 
 The lists are empty for now, because there is no storage or chat to fill them. The two filters that can be scored are
 `keep-everything`, a baseline, and `lists`. Neither filters anything on the public email.

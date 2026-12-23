@@ -40,6 +40,13 @@ REST = "Subject: Hello\r\n\r\nText"
         "eve@example.net <@>",
         "eve@example.net <x@>",
         'eve@example.net"Bo"',
+        "eve@example.net <@example.org>",
+        "eve@example.net <.>",
+        "eve@example.net\rTo: List <list@example.org>",
+        "=?utf-8?q?Eve?= <eve@example.net>",
+        "=?utf-8?q?Eve?= eve@example.net",
+        "eve@example.net, List <list@example.org>",
+        "Friends: eve@example.net, List <list@example.org>;",
     ],
 )
 def test_a_blocked_sender_cannot_hide_in_an_oddly_written_address(value):
@@ -86,6 +93,19 @@ def test_a_stray_mark_does_not_turn_a_quoted_name_into_a_blocked_sender(value):
     [
         "Bob <bob. eve@example.net>",  # obsolete, and the same as bob.eve@example.net
         f"=?utf-8?q?Bo,{EVE},x?= <list@example.org>",  # an encoded name, badly encoded
+        f"=?utf-8?q?Bo, {EVE}?= =?utf-8?b?{EVE},?= <list@example.org>",
+        "<eve@example.net .au>",
+        "<eve@example.net (x) . au>",
+        f"{EVE}: List <list@example.org>",
+        f'"{EVE}\rteam" <list@example.org>',
+        f'"{EVE}\r team\rx" <list@example.org>',
+        f"{EVE}\rteam <list@example.org>",
+        f"list@example.org\rTo: {EVE}",
+        f'"{EVE}" <MAILER-DAEMON>',
+        f"{EVE} <MAILER-DAEMON>",
+        f"({EVE}) <MAILER-DAEMON>",
+        f'"{EVE}" list@example.org',
+        'list"eve"@example.net',
     ],
 )
 def test_part_of_another_address_or_name_is_not_a_blocked_sender(value):

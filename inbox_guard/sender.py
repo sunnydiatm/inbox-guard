@@ -19,8 +19,14 @@ _ATOM = rf"[^{_SPECIAL}.]+"
 _DOTTED = rf"{_ATOM}(?:\.{_ATOM})*"
 _ADDRESS = re.compile(rf"({_DOTTED})@({_DOTTED})")
 _ONE_SENDER = re.compile(r"[^<>,;:@\\]*<([^<>]*)>\s*|([^<>]*)")
+_NEXT_HEADER = re.compile(r"\r[!-9;-~]+[ \t]*:")
+# An encoded display name. Inside an address, encoded text is left as it is.
+_ENCODED_NAME = re.compile(
+    r"(?<![^\s,;:>)])=\?[^?<>]*\?[bq]\?[^?<>]*\?=(?=[\s<]|$)", re.IGNORECASE
+)
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
+_Q = '"'  # stands for quoted text that was left out
 _MARKS = re.compile(r'["()\\]')
 _TOKEN = re.compile(r'[^"()\\]+|\\.|.', re.DOTALL)
 _DMARC_PASS = re.compile(r"\s*dmarc\s*=\s*pass\s+header\s*\.\s*from\s*=\s*(\S+)\s*")
@@ -42,8 +48,10 @@ def read_sender(raw: bytes) -> Sender:
     # Some programs end a line at a bare CR, and could see another From after it.
     top = split_headers(raw)[0]
     bare_cr = re.search(rb"\r[^\r\n]", top)
-    named = set(senders)
+    named = {_before_next_header(value) for value in senders}
     if bare_cr:
+        # Those already read are renamed. A CR in a quoted name would cut them short.
+        top = re.sub(rb"(?im)^from(?=[ \t]*:)", b"x-read", top)
         lines = b"\n".join(filter(None, re.split(rb"[\r\n]+", top)))
         named |= {_text(value) for name, value in headers(lines) if name == "from"}
     addresses = frozenset(a for value in named for a in _all_addresses(value))
@@ -54,6 +62,13 @@ def read_sender(raw: bytes) -> Sender:
     domain = _dmarc_domain(_text(results))
     passed = established is not None and established.rpartition("@")[2] == domain
     return Sender(addresses, established, passed)
+
+
+def _before_next_header(value: str) -> str:
+    """The value up to a bare CR that starts another header, unless that is quoted."""
+    cut = _NEXT_HEADER.search(value)
+    before = value[: cut.start()] if cut else value
+    return before if _without_comments_and_quotes(before)[1] else value
 
 
 def normalise_address(text: str) -> str | None:
@@ -120,9 +135,14 @@ def _without_comments_and_quotes(
                 continue
             content, quoted = "".join(quoted), None
             starts = not kept or kept[-1][-1] in " \t<,;:"
-            before_at = tokens[index + 1 : index + 2] and tokens[index + 1][0] == "@"
-            plain = (loose or starts and before_at) and re.fullmatch(_DOTTED, content)
-            kept.append(content if plain else ' " ' if loose else '"')
+            following = "".join(tokens[index + 1 : index + 2])
+            plain = re.fullmatch(_DOTTED, content)
+            if loose:
+                goes_on = plain and following.lstrip().startswith(("@", "."))
+                kept.append(content if goes_on else f" {content if plain else _Q} ")
+                continue
+            plain = plain and starts and following.startswith("@")
+            kept.append(content if plain else _Q)
         elif token == "(":
             opened = opened if depth else index
             depth += 1
@@ -160,24 +180,56 @@ def _all_addresses(value: str) -> set[str]:
     is unclear which address is the sender, it gives them all. But if there is a sender,
     an address in its display name, a quote or a comment doesn't count.
     """
+    value = _ENCODED_NAME.sub(" ", value)
     text, clean = _without_comments_and_quotes(value, loose=True)
-    if "@" not in text:  # no sender, so an address in a quote or comment is the best
+    in_brackets = [c for c in re.findall("<([^<>]*)", text) if _names_a_sender(c)]
+    if not in_brackets and "@" not in text:
+        # No sender at all, so an address in a quote or comment is the best there is.
         return _loose_addresses(_MARKS.sub(" ", value))
-    in_brackets = _loose_addresses(" , ".join(re.findall("<([^<>]*)", text)))
+    found = {a for content in in_brackets for a in _bracket_addresses(content)}
     if in_brackets and not clean:
-        return in_brackets  # what is outside them could be part of a name
-    # Brackets with an address leave a "<", so that the name before them is skipped.
-    rest = re.sub("<([^<>]*)>?", lambda m: "<" if "@" in m[1] else " ", text)
-    outside = [part for part in re.split("[,;:]", rest) if "<" not in part]
-    return in_brackets | _loose_addresses(" , ".join(outside))
+        return found  # what is outside them could be part of a name
+    # Brackets with a sender leave a "<", so that the name before them is skipped.
+    rest = re.sub("<([^<>]*)>?", lambda m: "<" if _names_a_sender(m[1]) else " ", text)
+    outside = [
+        part
+        for part, end in re.findall("([^,;:]*)([,;:]?)", rest)
+        # What comes before a colon is the name of a group.
+        if "<" not in part and not (end == ":" and in_brackets)
+    ]
+    return found | _loose_addresses(" , ".join(outside))
+
+
+def _names_a_sender(content: str) -> bool:
+    """Whether brackets hold a sender, even one that can't be compared.
+
+    <MAILER-DAEMON> does. <>, <.> and <x@> don't.
+    """
+    before, at, after = content.rpartition("@")
+    if at:
+        return bool(before.strip() and after.strip())
+    return bool(re.search(r"\w", content))
 
 
 def _loose_addresses(text: str) -> set[str]:
     """The addresses in the text, also those with space around an @ or a dot."""
-    spaced = " ".join(_CONTROL.sub(" ", text).split())
-    joined = re.sub(" ?([@.]) ?", r"\1", spaced)
+    text = _CONTROL.sub(" ", text)
+    return _addresses_in(text) | _addresses_in(_joined(text))
+
+
+def _bracket_addresses(content: str) -> set[str]:
+    """The same for brackets, where <a. b@example.com> can only be a.b@example.com."""
+    content = _CONTROL.sub(" ", content)
+    return _addresses_in(_joined(content)) or _addresses_in(content)
+
+
+def _joined(text: str) -> str:
+    return re.sub(" ?([@.]) ?", r"\1", " ".join(text.split()))
+
+
+def _addresses_in(text: str) -> set[str]:
     # Any route before the address, as in <@example.net:ana@example.com>, falls away.
-    parts = re.split(r"[\s,;:<>]+", f"{spaced} , {joined}")
+    parts = re.split(r"[\s,;:<>]+", text)
     return {a for part in parts if (a := normalise_address(part.rstrip(".")))}
 
 

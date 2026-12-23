@@ -25,6 +25,8 @@ only the user approves it.
 - [ ] The narrowest Gmail permissions that work are found and used
 - [ ] Gmail's sender-check header is verified on real mail, by counts only, before a keep-list match is trusted.
   [What to check](ARCHITECTURE.md#gmails-sender-check)
+- [ ] **User:** approve sending a few made-up test emails to a Gmail account, to see how Gmail writes hostile values in that header.
+  Normal mail can't show it. They are sent by hand, because the app itself never sends email
 - [ ] Labelling and undo work against a fake mailbox
 - [ ] **User:** create the Google sign-in credentials and approve access
 - [ ] It runs on the real inbox in watch-only mode, where it records decisions and moves nothing
