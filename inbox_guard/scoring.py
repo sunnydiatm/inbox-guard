@@ -66,9 +66,15 @@ class Score:
         )
 
     @property
-    def meets_target(self) -> bool:
+    def exceeds_target(self) -> bool:
         good = self.overall.good
-        return good.scored > 0 and good.filtered * TARGET <= good.scored
+        return good.filtered * TARGET > good.scored
+
+    @property
+    def meets_target(self) -> bool:
+        """Never true after an error, as a filter that fails also filters nothing."""
+        measured = self.overall.good.scored > 0 and not self.errors
+        return measured and not self.exceeds_target
 
     def counts_for(self, message: Message) -> tuple[Count, Count]:
         group = self.groups[message.source, message.era]
@@ -177,10 +183,21 @@ def report(result: Score, split: str) -> str:
 
 
 def _verdict(result: Score) -> str:
-    if result.overall.good.scored == 0:
-        return "**not measured**, as no good emails were scored"
-    verdict = "**pass**" if result.meets_target else "**fail**"
-    return f"{verdict}, on this sample only" if result.is_sample else verdict
+    if result.meets_target or result.exceeds_target:
+        verdict = "**pass**" if result.meets_target else "**fail**"
+        if result.is_sample:
+            verdict += ", on this sample only"
+    elif result.errors:
+        verdict = "**no result**"
+    else:
+        verdict = "**not measured**, as no good emails were scored"
+    if stopped := result.errors.total():
+        emails = "email" if stopped == 1 else "emails"
+        verdict += (
+            ". This score isn't valid, because the filter stopped with an error on "
+            f"{stopped:,} {emails}"
+        )
+    return verdict
 
 
 def _row(source: str, era: str, tally: Tally, with_range: bool = True) -> str:

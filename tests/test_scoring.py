@@ -114,6 +114,39 @@ def test_an_exception_keeps_the_email_and_is_counted():
     assert "RuntimeError 2" in report(result, "tuning")
 
 
+def test_a_filter_that_always_fails_does_not_pass_and_still_sees_every_email():
+    messages = [
+        mail(n, "crash", label=label) for label in ("good", "spam") for n in range(3)
+    ]
+    result = score(messages, obey)
+    assert (result.overall.good.errors, result.overall.spam.errors) == (3, 3)
+    assert not result.meets_target
+    text = report(result, "tuning")
+    assert "isn't valid, because the filter stopped with an error on 6 emails" in text
+    assert "**pass**" not in text
+    assert "**fail**" not in text
+
+
+def test_one_error_on_spam_stops_a_pass():
+    messages = [mail(0, "crash", label="spam"), *mails(200), *mails(2, 2, label="spam")]
+    result = score(messages, obey)
+    assert result.overall.good.filtered == 0
+    assert result.overall.spam.filtered == 2  # scoring went on after the error
+    assert not result.meets_target
+    text = report(result, "tuning")
+    assert "isn't valid, because the filter stopped with an error on 1 email\n" in text
+    assert "**pass**" not in text
+
+
+def test_too_many_good_emails_filtered_is_a_fail_even_with_errors():
+    messages = [*mails(200, 2), mail(0, "crash", label="spam")]
+    result = score(messages, obey)
+    assert not result.meets_target
+    text = report(result, "tuning")
+    assert "**fail**" in text
+    assert "isn't valid, because the filter stopped with an error on 1 email\n" in text
+
+
 def test_a_filter_that_returns_no_decision_is_an_error():
     result = score([mail(1)], lambda raw: None)
     assert result.overall.good.errors == 1
