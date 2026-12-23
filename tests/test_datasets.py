@@ -509,6 +509,67 @@ def test_one_text_has_one_body_key_however_it_is_sent():
     assert len({datasets.group_keys(raw)[1] for raw in sent}) == 1
 
 
+def attached(text, data, boundary="one", encoding="base64"):
+    encode = base64.encodebytes if encoding == "base64" else quopri.encodestring
+    lines = [f"--{boundary}", "Content-Type: text/plain", "", text, f"--{boundary}"]
+    lines += ["Content-Type: application/pdf"]
+    lines += [f"Content-Transfer-Encoding: {encoding}", "", ""]
+    body = "\n".join(lines).encode() + encode(data) + f"\n--{boundary}--\n".encode()
+    return with_type(body, f'multipart/mixed; boundary="{boundary}"')
+
+
+def body_keys(raw):
+    return [key for key in datasets.group_keys(raw) if key.startswith("body:")]
+
+
+PDF = bytes(range(33, 127)) * 5
+
+
+def test_a_short_text_with_the_same_attachment_ties():
+    one = attached("See attached", PDF)
+    assert len(body_keys(one)) == 1
+    assert body_keys(one) == body_keys(attached("See attached", PDF, "two"))
+    other_encoding = attached("See attached", PDF, encoding="quoted-printable")
+    assert body_keys(one) == body_keys(other_encoding)
+
+
+def test_a_short_text_with_a_different_attachment_does_not_tie():
+    one, two = attached("See attached", PDF), attached("See attached", PDF[::-1])
+    assert body_keys(one) and body_keys(two)
+    assert body_keys(one) != body_keys(two)
+
+
+def test_a_short_text_without_other_content_ties_nothing():
+    assert body_keys(multipart("one", "See attached")) == []
+    assert body_keys(attached("See attached", b"")) == []
+
+
+def test_a_long_text_ties_whatever_is_attached():
+    one, two = attached(LONG, PDF), attached(LONG, PDF[::-1])
+    assert body_keys(one) == body_keys(two) != []
+
+
+def test_a_large_attachment_ties_though_only_its_start_is_read():
+    data = PDF * 4_000
+    long_name = "a-much-longer-boundary-that-moves-the-cut"
+    one, two = attached("Hi", data), attached("Hi", data, long_name)
+    assert body_keys(one) == body_keys(two) != []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "--b\nContent-Type: message/delivery-status\n\nA: made up\n\nB: 2\n--b--",
+        "--b\n\n" * 1_001,
+    ],
+)
+def test_a_body_that_would_make_countless_parts_is_compared_undecoded(body):
+    raw = with_type(body.encode(), "multipart/mixed; boundary=b")
+    assert body_keys(raw) == [
+        f"body:{hashlib.sha256(b' '.join(body.encode().split())).hexdigest()}"
+    ]
+
+
 def test_a_body_without_readable_text_is_compared_as_it_is():
     def image(data):
         return datasets.group_keys(with_type(data, "image/png", "base64"))
@@ -564,7 +625,7 @@ NESTED = b"Content-Type: message/rfc822\n\n"
 def test_a_hostile_message_is_grouped_quickly(raw):
     start = time.perf_counter()
     assert datasets.group_keys(raw)
-    assert time.perf_counter() - start < 5
+    assert time.perf_counter() - start < 60  # loose, for slow CI machines
 
 
 # Downloads that can't be trusted

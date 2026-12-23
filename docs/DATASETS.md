@@ -36,24 +36,28 @@ later, for example because a message is removed, a new download stops with a mis
 | `spamassassin-easy` | good | old | 2,005 | 1,895 | 3,900 |
 | `spamassassin-hard` | good | old | 121 | 129 | 250 |
 | `apache` | good | recent | 1,669 | 1,291 | 2,960 |
-| `spamassassin-spam` | spam | old | 901 | 995 | 1,896 |
-| `untroubled` | spam | recent | 19,150 | 18,882 | 38,032 |
-| `nazario` | spam | recent | 457 | 426 | 883 |
+| `spamassassin-spam` | spam | old | 900 | 996 | 1,896 |
+| `untroubled` | spam | recent | 19,155 | 18,877 | 38,032 |
+| `nazario` | spam | recent | 456 | 427 | 883 |
 | **All** | **good** | | **3,795** | **3,315** | **7,110** |
-| **All** | **spam** | | **20,508** | **20,303** | **40,811** |
+| **All** | **spam** | | **20,511** | **20,300** | **40,811** |
 
 Dropped: 5 files that hold commands, 1 mailbox bookkeeping entry and 8 exact duplicates. No content had both labels.
 
 ## The split
 
 - Messages are in one group if they share a subject or a body, including through a chain of other messages. The whole group
-  goes to one side. That is all the split guarantees: **no subject and no body over 40 bytes is on both sides.** A thread
+  goes to one side. That is all the split guarantees: **no compared subject and no compared body is on both
+  sides.** A thread
   stays together only while its messages keep the subject or the body, and near-copies can cross.
 - Subjects are compared without reply marks, list tags, case, digits, punctuation, spaces and words that hold an email
   address. If that leaves nothing, the words in brackets or next to an address are kept. A subject with no letters, such as
   only digits or symbols, ties nothing together. Only the first 2,000 bytes count.
-- Bodies are compared by their decoded text with spacing evened out, so encoding and MIME boundaries don't matter. With no
-  readable text, the undecoded body is used. Bodies of 40 bytes or less tie nothing together. Only the first 1 MB counts.
+- Bodies are compared by their decoded text with spacing evened out, so encoding and MIME boundaries don't matter. If the
+  text is 40 bytes or less, the attachments count too. If it is still that short, the body ties nothing together.
+- Only the first 500 KB of decoded content counts, read from at most the first 1 MB of the body.
+- A body that the parser can't handle is compared undecoded, in full. That covers parser errors, bodies with nothing to
+  decode, delivery reports, and bodies with very many parts.
 - A hash of the group's smallest key picks the side, so file order and the computer don't matter.
 - **The split depends on which messages are present**, because one message can join two groups. That is safe because the lock
   file pins every file. Both loading functions refuse to run if a file is missing, changed or left out. Changing the list of
@@ -93,5 +97,9 @@ whether it is spam. **Don't use them as signals without checking this table.**
 - `untroubled` is 93% of the spam, so report scores for each source as well as overall.
 - Campaigns that change both the subject and the body a little each time can land on both sides, and so can a thread whose
   subject changes. The share of spam caught may therefore look slightly better than it is.
-- Six small groups hold both good mail and spam, because they share a subject or body. Those messages keep their own labels.
+- Two undecoded bodies, in 6 `untroubled` messages, are on both sides. The bytes are the same, but the messages declare
+  different transfer encodings, so they decode to different content.
+- Six groups hold both good mail and spam, because they share a subject or body. The largest has 2 good and 160 spam
+  messages. All keep their own labels.
+- The size of a download and of an unpacked archive isn't capped. Check the counts whenever a new file is pinned.
 - A few Apache messages may be spam that got through to a list.

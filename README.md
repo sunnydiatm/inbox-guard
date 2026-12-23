@@ -2,7 +2,31 @@
 
 Filters unwanted email out of a Gmail inbox in the background, with a chat to control it.
 
-Work in progress. Nothing here connects to a mailbox yet.
+## Status
+
+Work in progress. There is no filter yet, and nothing here connects to a mailbox. What works now:
+
+- The decision type: keep, filter or unsure. Only a clear "filter" would move an email out of the inbox.
+- Downloading public email datasets, checking them, and splitting them into a tuning set and a final test set.
+
+## Setup
+
+You need Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
+
+```
+uv sync
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `uv run pytest` | Runs the tests |
+| `uv run ruff check && uv run ruff format --check` | Checks the code |
+| `uv run python scripts/get_datasets.py` | Downloads the datasets (about 150 MB) and prints counts |
+
+The download needs `bsdtar`. macOS includes it. On Ubuntu, install the `libarchive-tools` package. The datasets are real
+people's email: they stay in `datasets/`, which Git ignores. Read [Datasets](docs/DATASETS.md) before downloading them.
 
 ## Docs
 

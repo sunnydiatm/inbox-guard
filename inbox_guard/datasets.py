@@ -34,8 +34,12 @@ SHORT_BODY_BYTES = 40  # bodies up to this long don't tie messages together
 
 # Limits that keep a hostile message from taking long to compare.
 MAX_SUBJECT_BYTES = 2_000
-MAX_COMPARED_BYTES = 1_000_000
+MAX_PARSED_BYTES = 1_000_000
+MAX_COMPARED_BYTES = (
+    500_000  # less, as the same content can be parsed up to another point
+)
 MAX_PARTS = 50
+MAX_BOUNDARY_LINES = 1_000
 
 
 class DatasetError(Exception):
@@ -363,34 +367,52 @@ def normalised_subject(subject: bytes) -> str:
     return _letters(_ADDRESS.sub("", text[_REPLIES.match(text).end() :]))
 
 
-def _text_of(raw: bytes) -> str:
-    """The decoded text parts, so that encoding and MIME boundaries don't matter."""
-    body = split_headers(raw)[1][:MAX_COMPARED_BYTES]
-    body = body.replace(b"\r\r\n", b"\n").replace(b"\r\n", b"\n")
-    if body.lower().count(b"content-type") > MAX_PARTS:
-        return ""
+def _decoded_body(raw: bytes) -> bytes:
+    """The decoded content, so that encoding and MIME boundaries don't matter.
+
+    It is the text, and the other parts too if the text is short. It is empty if the
+    body can't be read safely.
+    """
+    body = split_headers(raw)[1].replace(b"\r\r\n", b"\n").replace(b"\r\n", b"\n")
+    if len(body) > MAX_PARSED_BYTES:
+        # Cut between lines, because base64 cut within one may not decode.
+        body = body[: body.rfind(b"\n", 0, MAX_PARSED_BYTES) + 1 or MAX_PARSED_BYTES]
     # Only these headers matter, and headers() has already settled where they end.
     kept: dict[str, bytes] = {}
     for name, value in headers(raw):
         if name in ("content-type", "content-transfer-encoding"):
             kept.setdefault(name, value[:MAX_SUBJECT_BYTES].replace(b"\r", b" "))
     lines = [name.encode() + b": " + value + b"\n" for name, value in kept.items()]
+    data = b"".join(lines) + b"\n" + body
+    lower = data.lower()
+    if (
+        lower.count(b"content-type") > MAX_PARTS
+        or data.count(b"\n--") > MAX_BOUNDARY_LINES
+        # The parser makes a part of every blank line in this type.
+        or b"message/delivery-status" in lower
+    ):
+        return b""
+    text, other = [], []
     try:
-        message = BytesParser().parsebytes(b"".join(lines) + b"\n" + body)
-        return " ".join(
-            _decode(part.get_payload(decode=True), part.get_content_charset())
-            for part in message.walk()
-            if part.get_content_maintype() == "text" and not part.is_multipart()
-        )
+        for part in BytesParser().parsebytes(data).walk():
+            if part.is_multipart():
+                continue
+            content = part.get_payload(decode=True)
+            if part.get_content_maintype() == "text":
+                decoded = _decode(content, part.get_content_charset())
+                text.append(" ".join(decoded.split()).encode("utf-8", "replace"))
+            else:
+                other += content.split()
     except Exception:  # the parser can fail in many ways on hostile mail
-        return ""
+        return b""
+    found = b" ".join(filter(None, text))
+    if len(found) <= SHORT_BODY_BYTES:
+        found = b" ".join(filter(None, [found, *other]))
+    return found[:MAX_COMPARED_BYTES]
 
 
 def _compared_body(raw: bytes) -> bytes:
-    text = " ".join(_text_of(raw).split())
-    if text:
-        return text.encode("utf-8", "replace")
-    return b" ".join(split_headers(raw)[1].split())
+    return _decoded_body(raw) or b" ".join(split_headers(raw)[1].split())
 
 
 def group_keys(raw: bytes) -> list[str]:
