@@ -7,7 +7,7 @@ stops with an **error**. Both are counted separately. A score with any error isn
 fails on everything also filters no good email. It is still a fail if too many good emails were filtered. The
 **95% range** shows how far the true rate could plausibly be from the measured one, so a pass on few emails proves little. It covers
 chance only, not how much the public email differs from a real inbox. A dash means there was nothing to measure. Slow filters may be
-scored on a **sample**, which is labelled as one: read its rates source by source, because its bottom row is not weighted to match
-the full set.
+scored on a **sample** from each source, which is labelled as one: read its rates source by source, because the bottom row is not
+weighted to match the full set. Only spam can be sampled and still give a pass or fail, which needs every good email to be scored.
 
 No scores yet.

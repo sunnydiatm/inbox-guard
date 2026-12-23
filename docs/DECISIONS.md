@@ -7,3 +7,4 @@
 | 2026-12-23 | Agents may merge into `develop`. Only the user approves merges into `main` | The user's choice. Replaces an earlier rule that they review every merge |
 | 2026-12-23 | Only a local model reads email | Email is private, and free hosted models may use what they are sent |
 | 2026-12-23 | Label and archive, never delete | Losing a real email is worse than seeing spam |
+| 2026-12-23 | A score passes only if every good email was scored and the filter never stopped with an error. Spam may be sampled from each source | A sample can miss the few good emails that were filtered, and a filter that fails filters nothing. Spam is most of the test mail, and sampling it saves time with a slow model |

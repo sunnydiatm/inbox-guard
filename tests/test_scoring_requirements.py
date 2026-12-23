@@ -84,7 +84,7 @@ def test_odd_mail_reaches_the_filter_unchanged_and_alone(raw, at_most):
         return Decision(Verdict.KEEP, "")
 
     message = Mail("1", raw, "spam", "SOURCE", "ERA")
-    result = score([message], spy, at_most)
+    result = score([message], spy, good_at_most=at_most, spam_at_most=at_most)
     assert calls == [((raw,), {})]
     assert type(calls[0][0][0]) is bytes
     assert result.overall.spam.scored == 1
@@ -103,7 +103,7 @@ def test_an_answer_that_is_not_a_decision_is_an_error_and_never_filters(answer, 
     count = result.overall.of(label)
     assert (count.filtered, count.unsure, count.errors) == (0, 0, 1)
     assert not result.meets_target
-    assert "**pass**" not in report(result, "tuning")
+    assert "**pass**" not in report(result, "tuning", "made-up filter")
 
 
 @pytest.mark.parametrize("text", ["filter", "FILTER", "unsure", "nonsense", ""])
@@ -145,7 +145,7 @@ def test_every_count_matches_a_separate_tally():
             assert count.unsure == expected[group, label, "unsure"]
             assert count.errors == expected[group, label, "crash"]
 
-    rows = table(report(result, "tuning"))
+    rows = table(report(result, "tuning", "made-up filter"))
     assert {(row["Source"], row["Era"]) for row in rows} == set(tallies)
     for row in rows:
         group = row["Source"], row["Era"]
@@ -161,7 +161,7 @@ def test_every_count_matches_a_separate_tally():
 
 @pytest.mark.parametrize(("label", "other"), [("good", "Spam"), ("spam", "Good")])
 def test_a_label_with_no_messages_shows_only_dashes(label, other):
-    text = report(score([mail(1, label=label)], obey), "tuning")
+    text = report(score([mail(1, label=label)], obey), "tuning", "made-up filter")
     for row in table(text):
         cells = [value for key, value in row.items() if key.startswith(other)]
         assert cells == ["-", "-", "-"]
@@ -169,14 +169,20 @@ def test_a_label_with_no_messages_shows_only_dashes(label, other):
 
 def test_a_group_the_sample_missed_shows_dashes_and_not_zero():
     messages = [mail(n, source="one", era=era) for n, era in enumerate(["old", "new"])]
-    rows = table(report(score(messages, obey, 1), "tuning"))
+    rows = table(
+        report(
+            score(messages, obey, good_at_most=1, spam_at_most=1),
+            "tuning",
+            "made-up filter",
+        )
+    )
     shown = sorted(row["Good filtered (95% range)"] for row in rows[:2])
     assert shown[0] == "-"
     assert shown[1].startswith("0 of 1")
 
 
 def test_no_messages_shows_no_rate_and_no_pass():
-    text = report(score([], obey), "tuning")
+    text = report(score([], obey), "tuning", "made-up filter")
     assert "%" not in "".join(table(text)[0].values())
     assert "**pass**" not in text
 
@@ -202,7 +208,7 @@ def test_the_target_does_not_round(scored, filtered, passes):
 def test_spam_alone_never_passes():
     result = score(words(("filter", 300), label="spam"), obey)
     assert not result.meets_target
-    assert "**pass**" not in report(result, "tuning")
+    assert "**pass**" not in report(result, "tuning", "made-up filter")
 
 
 def test_filtered_spam_does_not_count_against_the_target():
@@ -242,7 +248,7 @@ def test_a_failing_model_keeps_the_email_and_never_passes(error, label):
     assert (count.filtered, count.unsure, count.errors) == (0, 0, 1)
     assert result.errors == {type(error).__name__: 1}
     assert not result.meets_target
-    text = report(result, "tuning")
+    text = report(result, "tuning", "made-up filter")
     assert "**pass**" not in text
     assert "**fail**" not in text
     assert type(error).__name__ in text
@@ -260,7 +266,7 @@ def test_with_an_error_only_an_exceeded_target_fails(
         kept -= 1  # the email with the error counts as kept
     good = words(("keep", kept), ("filter", filtered), label="good")
     result = score([*good, mail("broken", "crash", label=error_label)], obey)
-    line = verdict_line(report(result, "tuning"))
+    line = verdict_line(report(result, "tuning", "made-up filter"))
     assert ("**fail**" in line) is fails
     assert "**pass**" not in line
     assert not result.meets_target
@@ -322,7 +328,7 @@ def sampled(messages, at_most):
         seen.append(raw)
         return obey(raw)
 
-    return seen, score(messages, spy, at_most)
+    return seen, score(messages, spy, good_at_most=at_most, spam_at_most=at_most)
 
 
 def test_a_sample_is_limited_per_source_and_label_across_eras():
@@ -349,12 +355,12 @@ def test_a_sample_and_its_report_do_not_depend_on_input_order():
         for m in words(("keep", 60), ("filter", 30), ("crash", 9), label=label)
     ]
     first, result = sampled(messages, 20)
-    text = report(result, "tuning")
+    text = report(result, "tuning", "made-up filter")
     for seed in range(5):
         random.Random(seed).shuffle(messages)
         again, result = sampled(messages, 20)
         assert set(again) == set(first)
-        assert report(result, "tuning") == text
+        assert report(result, "tuning", "made-up filter") == text
 
 
 def test_a_sample_is_chosen_by_id_and_not_by_content_or_position():
@@ -393,28 +399,34 @@ def test_a_sample_is_the_same_in_every_run():
 @pytest.mark.parametrize("extra", ["keep", "filter", "crash"])
 def test_a_sample_is_always_labelled_whatever_the_result(extra):
     messages = words((extra, 9), label="good") + words(("filter", 9), label="spam")
-    result = score(messages, obey, 3)
-    text = report(result, "tuning")
+    result = score(messages, obey, good_at_most=3, spam_at_most=3)
+    text = report(result, "tuning", "made-up filter")
     assert result.is_sample
     assert "**This is a sample**" in text
     assert "doesn't estimate the full-set rate" in text
     assert "3 of 9 good and 3 of 9 spam" in text
     line = verdict_line(text)
-    if extra != "crash":
-        assert "on this sample only" in line
+    assert "**no result**, because only a sample of the good emails" in line
     *groups, total = table(text)
-    assert "sampled" in total["Source"]
-    assert "unweighted" in total["Source"]
+    assert total["Source"] == "All"
     for column in ("Good filtered (95% range)", "Spam caught (95% range)"):
+        assert "sampled, unweighted" in total[column]
         assert " to " not in total[column]
         assert all(" to " in row[column] for row in groups)
 
 
 def test_a_sample_of_only_one_label_is_still_labelled():
     messages = words(("keep", 3), label="good") + words(("filter", 9), label="spam")
-    text = report(score(messages, obey, 3), "tuning")
+    text = report(
+        score(messages, obey, good_at_most=3, spam_at_most=3),
+        "tuning",
+        "made-up filter",
+    )
     assert "**This is a sample**" in text
-    assert "on this sample only" in verdict_line(text)
+    assert verdict_line(text).endswith("**pass**")  # every good email was scored
+    total = table(text)[-1]
+    assert " to " in total["Good filtered (95% range)"]
+    assert "sampled, unweighted" in total["Spam caught (95% range)"]
 
 
 # Privacy
@@ -431,8 +443,8 @@ def test_nothing_private_is_in_the_report_the_score_or_the_output(at_most, capsy
         for label in ("good", "spam")
         for n, word in enumerate(["keep", "filter", "unsure", "crash", "SECRET"])
     ]
-    result = score(messages, obey, at_most)
-    text = report(result, "tuning")
+    result = score(messages, obey, good_at_most=at_most, spam_at_most=at_most)
+    text = report(result, "tuning", "made-up filter")
     out, err = capsys.readouterr()
     for place in (text, repr(result), out, err):
         assert "SECRET" not in place
@@ -451,6 +463,6 @@ def test_the_report_names_errors_by_type_only():
             error.add_note("SECRET-NOTE")
             raise error from cause
 
-    text = report(score([mail("SECRET-ID")], fail), "tuning")
+    text = report(score([mail("SECRET-ID")], fail), "tuning", "made-up filter")
     assert "ModelDown 1" in text
     assert "SECRET" not in text
