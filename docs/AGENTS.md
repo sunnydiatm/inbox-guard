@@ -15,9 +15,13 @@ Defined in `.claude/agents/`. Start Claude Code in this folder so that it loads 
 1. The lead writes the task: what to build, and how to tell it is done.
 2. `builder` builds it on a feature branch.
 3. `tester` adds tests from the task.
-4. `reviewer` and `security-checker` read the result.
-5. `builder` fixes the real problems. After 3 rounds that still fail, the task stops and the lead tells the user why.
+4. `reviewer` reads the full diff, including removed lines, which the lead supplies. `security-checker` attacks the result.
+   Tests they or `tester` add are committed by the lead.
+5. `builder` fixes the real problems, and both check again. After 3 rounds that still fail, the task stops and the lead tells the user why.
 6. The lead opens a pull request with what changed, what was checked and what is still doubtful.
 7. **The user reviews and merges it.** Agents carry on only with work that doesn't depend on it.
 
-`.claude/settings.json` blocks the usual merge and push-to-`main` commands. It is a guard against mistakes, not a security boundary.
+## What enforces the user's review
+
+Mostly the agents' instructions. `.claude/settings.json` blocks some merge and push commands, but misses others, such as a plain
+`git push` while on `main`. GitHub does not enforce it either: branch protection on a private repo needs a paid plan.

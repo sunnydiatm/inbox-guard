@@ -15,12 +15,13 @@ Each phase is one or more pull requests. The user reviews and merges every one.
 ## Phase 2: The filter
 
 - [ ] Public email datasets are chosen, with their licences and age noted, and split into tuning and final test sets
-- [ ] Keep and block lists, then header signals, then the model, each scored on its own and together
+- [ ] Keep and block lists, then header signals, then the model, each scored on its own and together on the tuning set
 - [ ] On the final test set, at most 1 in 200 good emails is filtered. The share of spam caught is reported
 - [ ] Emails that try to instruct the model can't change anything except their own label
 
 ## Phase 3: Gmail
 
+- [ ] The narrowest Gmail permissions that work are found and used
 - [ ] Labelling and undo work against a fake mailbox
 - [ ] **User:** create the Google sign-in credentials and approve access
 - [ ] It runs on the real inbox in watch-only mode, where it records decisions and moves nothing
@@ -29,6 +30,7 @@ Each phase is one or more pull requests. The user reviews and merges every one.
 
 - [ ] It answers "what did you filter today?", and "why?" for any one email
 - [ ] It can keep or block a sender, and undo a move, after showing exactly what will change
+- [ ] Requests from another website are refused
 - [ ] Every command works in a real browser
 
 ## Phase 5: The trial
