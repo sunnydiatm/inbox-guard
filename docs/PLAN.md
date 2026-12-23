@@ -41,6 +41,7 @@ only the user approves it.
 ## Phase 5: The trial
 
 - [ ] One week in watch-only mode, with the user marking mistakes
+- [ ] Whether a failed sender check is a safe signal is measured on real mail, by counts only
 - [ ] **User:** decide whether to switch on moving mail
 
 ## Known limits

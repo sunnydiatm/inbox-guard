@@ -16,6 +16,7 @@ Work in progress. Only the first two steps of the filter exist, and nothing here
 - The second step: header signals. It filters an email whose subject or sender name is disguised, with hidden characters
   inside words or with Cyrillic or Greek letters posing as Latin ones. **It catches very little:** 18 of 20,511 spam emails
   on the tuning set, and none of the 3,795 good ones. Signals that caught more could also hide wanted mail, so they were left out.
+  Replies are skipped: this step has no opinion on an email with an `In-Reply-To` or `References` header.
 
 The lists are empty for now, because there is no storage or chat to fill them. The filters that can be scored are
 `keep-everything` (a baseline), `lists`, `headers` and `lists+headers`. The first two filter nothing on the public email.

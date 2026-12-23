@@ -16,6 +16,7 @@ _HIDDEN = re.compile(r"(?<=[A-Za-z])[\u200b\u2060\ufeff]+(?=[A-Za-z])")
 HIDDEN_AT_LEAST = 3  # one or two can come along with copied text
 
 _WORD = re.compile(r"[^\W\d_]+")
+_FOREIGN = re.compile(r"[\u0370-\u052f\u1f00-\u1fff]+")  # Greek and Cyrillic
 # Cyrillic and Greek letters that look like Latin ones, written as codes because they
 # can't be told apart here: a e o p c y x s i j h and A B E K M H O P C T X S I J, then
 # o and A B E Z H I K M N O P T Y X.
@@ -40,20 +41,34 @@ def check_headers(raw: bytes) -> Decision | None:
         text = decoded_text(value)
         if len(_HIDDEN.findall(text)) >= HIDDEN_AT_LEAST:
             return Decision(Verdict.FILTER, "hidden characters inside words")
-        if any(_is_disguised(word) for word in _WORD.findall(text)):
+        words = _WORD.findall(text)
+        if any(map(_is_disguised, words)) and not _has_foreign_word(words):
             return Decision(Verdict.FILTER, "foreign letters posing as Latin ones")
     return None
+
+
+def _has_foreign_word(words: list[str]) -> bool:
+    """Whether the text is partly in Cyrillic or Greek, where mixed words are normal.
+
+    A single letter that looks like a Latin one is no proof, as it may be a fake "a".
+    """
+    return any(
+        _FOREIGN.fullmatch(word) and (len(word) > 1 or word not in _LOOK_ALIKES)
+        for word in words
+    )
 
 
 def _is_disguised(word: str) -> bool:
     """Whether a Latin word has look-alikes in it, and nothing else that is foreign.
 
     It takes two different ones. A single one can be a slip on a Russian keyboard, where
-    the Latin and the Cyrillic C share a key.
+    the Latin and the Cyrillic C share a key. Look-alikes that are only at the end don't
+    count, because Russian adds its own endings to foreign words, as in "PDF" with -akh.
     """
     foreign = [letter for letter in word if not letter.isascii()]
     return (
         len(set(foreign)) >= 2
         and len(foreign) < len(word) / 2
         and _LOOK_ALIKES.issuperset(foreign)
+        and not word.startswith(re.sub(r"[^\x00-\x7f]+", "", word))
     )

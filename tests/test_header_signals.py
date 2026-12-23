@@ -40,6 +40,16 @@ def test_a_disguised_subject_or_sender_name_is_filtered(text, expected, write):
     assert check_headers(mail(sender=f"{write(text)} <eve@example.net>")) == expected
 
 
+def test_a_lone_look_alike_is_not_a_foreign_word():
+    assert check_headers(mail(encoded(f"This is \u0430 {FAKE} email"))) == LOOK_ALIKE
+
+
+@pytest.mark.parametrize("charset", ["unicode_escape", "raw-unicode-escape"])
+def test_text_that_only_describes_a_character_is_not_decoded(charset):
+    subject = f"=?{charset}?B?{b64encode(FAKE.encode('unicode_escape')).decode()}?="
+    assert check_headers(mail(subject)) is None
+
+
 def test_a_disguise_in_another_charset_is_found():
     assert check_headers(mail(encoded(FAKE, "windows-1251"))) == LOOK_ALIKE
 
@@ -58,6 +68,8 @@ def test_a_disguise_in_another_charset_is_found():
         "\u041f\u0440\u0438\u0432\u0435\u0442 from Ana",  # two languages
         "C\u043a\u0438\u0434\u043a\u0430",  # a Russian word with a Latin C
         "\u039a\u03b1\u03bb\u03b7\u03bc\u03ad\u03c1\u03b1",  # Greek
+        "PDF\u0430\u0445",  # a Latin word with a Russian ending
+        f"\u041a\u043e\u0434 {FAKE}",  # a mixed word in Russian text
         "The \u03b1\u03b2-test at 5 \u03bcm",  # science
         "Caf\u00e9 na\u00efve \u0141\u00f3d\u017a \u0130stanbul",  # accents
         "SALE!!! 50% OFF, OPEN ON SUNDAY",
@@ -70,7 +82,9 @@ def test_honest_text_is_left_alone(text):
 
 @pytest.mark.parametrize("header", ["In-Reply-To", "References"])
 def test_a_friend_can_send_on_a_disguised_email(header):
-    raw = mail(f"Fwd: {SPLIT} {FAKE}", "Ana <ana@example.com>", f"{header}: <1@x>")
+    raw = mail(
+        f"Fwd: {SPLIT} {FAKE}", "Ana <ana@example.com>", f"{header}: <1@example.com>"
+    )
     assert check_headers(raw) is None
 
 
@@ -83,18 +97,26 @@ def test_a_friend_can_send_on_a_disguised_email(header):
         ["Return-Path: <>", "From: <MAILER-DAEMON>", "Subject: Undelivered Mail"],
         ["Return-Path: <>", "From: MAILER-DAEMON (Mail Delivery System)"],
         # A small business that answers from Gmail, also to customers in BCC
-        ["From: Shop <info@example.com>", "Reply-To: shop@gmail.com", "To: b@x.org"],
+        [
+            "From: Shop <info@example.com>",
+            "Reply-To: shop@gmail.com",
+            "To: bo@example.org",
+        ],
         ["From: Shop <info@example.com>", "Reply-To: shop@gmail.com"],
         # A contact form on a website
         [
-            'From: "ana@gmail.com" <form@example.com>',
-            "Reply-To: ana@gmail.com",
+            'From: "ana@example.net" <form@example.com>',
+            "Reply-To: ana@example.net",
             "Subject: MESSAGE FROM YOUR WEBSITE example.com",
         ],
         # A calendar invite
         ["From: Ana <ana@example.com>", "Content-Type: text/calendar; method=REQUEST"],
         # A newsletter
-        ["From: News <n@example.com>", "List-Unsubscribe: <x>", "Precedence: bulk"],
+        [
+            "From: News <n@example.com>",
+            "List-Unsubscribe: <https://example.com/x>",
+            "Precedence: bulk",
+        ],
         # A forwarded email that fails the sender check
         [
             "Authentication-Results: mx.google.com; spf=fail; dmarc=fail",

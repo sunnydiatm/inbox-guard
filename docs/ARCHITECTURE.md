@@ -16,8 +16,9 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
      a passed sender check (DMARC), read only from the result Gmail added. A forged sender goes on to the next steps.
   2. Header signals: a subject or sender name with hidden characters inside words, or with foreign letters posing as Latin
      ones. This step can only filter, never keep, because a sender can write any header. A failed sender check isn't a signal
-     for now. Forwarded and list mail often fails honestly, and public email can't show how often. Bulk-mail headers aren't
-     either, because good mail has them as often.
+     for now. Forwarded and list mail often fails honestly, and public email can't show how often. List headers aren't
+     either: in the tuning set they are far more common in good mail than in spam. Replies, meaning any email with `In-Reply-To`
+     or `References`, are skipped.
   3. A local Ollama model. If it is unsure, slow or unavailable, the email is kept.
 - **Mailbox:** the only code that talks to Gmail. It can read, label, archive and undo, and has no function to delete or send.
 - **Database:** a local SQLite file of decisions, lists and undo history, kept outside the repo.

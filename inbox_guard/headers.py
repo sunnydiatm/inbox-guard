@@ -7,6 +7,10 @@ from email.header import decode_header
 
 MAX_TEXT_BYTES = 2_000  # of a header that is decoded, as a hostile one can be long
 
+# Python can decode these, but they aren't for email. The first two are for domain names
+# and slow on long input. The others turn a written "\u200b" into the character itself.
+_NOT_CHARSETS = {"idna", "punycode", "unicode-escape", "raw-unicode-escape"}
+
 _HEADERS_END = re.compile(rb"^\r*\n", re.MULTILINE)
 HEADER = re.compile(rb"([!-9;-~]+)[ \t]*:(.*)", re.DOTALL)
 
@@ -39,8 +43,7 @@ def decode_bytes(data: bytes, charset: str | None) -> str:
     """Never fails, and never turns different bytes into the same replacement mark."""
     for name in (charset, "utf-8"):
         try:
-            # These two are for domain names, and are slow on long input.
-            if name and codecs.lookup(name).name not in ("idna", "punycode"):
+            if name and codecs.lookup(name).name not in _NOT_CHARSETS:
                 return data.decode(name)
         except (LookupError, ValueError):  # an unknown charset, or bytes that don't fit
             continue
