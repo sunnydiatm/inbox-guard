@@ -15,7 +15,7 @@ only the user approves it.
 
 ## Phase 2: The filter
 
-- [ ] Public email datasets are chosen, with their licences and age noted, and split into tuning and final test sets
+- [x] Public email datasets are chosen, with their licences and age noted, and split into tuning and final test sets
 - [ ] Keep and block lists, then header signals, then the model, each scored on its own and together on the tuning set
 - [ ] On the final test set, at most 1 in 200 good emails is filtered. The share of spam caught is reported
 - [ ] Emails that try to instruct the model can't change anything except their own label
