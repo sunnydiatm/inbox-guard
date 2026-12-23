@@ -1,0 +1,35 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(scripts/merge_to_develop.sh *)"
+    ],
+    "ask": [
+      "Bash(gh pr merge *)",
+      "Bash(gh api *merge*)",
+      "Bash(git push)",
+      "Bash(git push origin)",
+      "Bash(git push *main*)",
+      "Bash(git push *HEAD*)",
+      "Bash(git push *--all*)",
+      "Bash(git push *--mirror*)",
+      "Bash(git -C * push*)"
+    ],
+    "deny": [
+      "Bash(git push --force*)",
+      "Bash(git push -f *)",
+      "Read(./.env)",
+      "Read(./private/**)",
+      "Read(**/credentials*.json)",
+      "Read(**/client_secret*.json)",
+      "Read(**/token*.json)",
+      "Read(**/token*.pickle)",
+      "Read(**/*.pem)",
+      "Read(**/*.sqlite*)",
+      "Read(**/*.db)",
+      "Read(**/*.db-*)",
+      "Read(**/*.log)",
+      "Read(**/*.eml)",
+      "Read(**/*.mbox)"
+    ]
+  }
+}

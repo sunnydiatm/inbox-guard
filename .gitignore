@@ -1,8 +1,11 @@
 # Secrets: Google credentials, access tokens and settings
 .env
+.env.*
+!.env.example
 credentials*.json
 client_secret*.json
 token*.json
+token*.pickle
 *.pem
 
 # Real or downloaded email, and the local database
@@ -10,8 +13,9 @@ token*.json
 /datasets/
 *.eml
 *.mbox
-*.sqlite3*
+*.sqlite*
 *.db
+*.db-*
 *.log
 
 .venv/
