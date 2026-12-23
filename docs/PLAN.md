@@ -11,7 +11,7 @@ only the user approves it.
 
 - [x] Docs, agent definitions and project rules are in the repo
 - [x] Tests and lint run on every pull request
-- [ ] One small change has gone through build, test, review and a merge into `develop`
+- [x] One small change has gone through build, test, review and a merge into `develop`
 
 ## Phase 2: The filter
 

@@ -142,7 +142,14 @@ FILES = (
 
 
 def read_pins(lock: Path = LOCK) -> dict[str, str]:
-    return json.loads(lock.read_text()) if lock.exists() else {}
+    try:
+        pins = json.loads(lock.read_text()) if lock.exists() else {}
+        if not isinstance(pins, dict):
+            raise ValueError
+    except (OSError, ValueError) as error:
+        kind = type(error).__name__
+        raise DatasetError(f"{lock.name} could not be read ({kind})") from None
+    return pins
 
 
 def sha256_of(path: Path) -> str:
@@ -152,11 +159,16 @@ def sha256_of(path: Path) -> str:
 
 def check_file(path: Path, pins: dict[str, str]) -> None:
     """Raise unless the file is present and is the one the lock file pins."""
-    if not path.is_file():
-        raise DatasetError(f"{path.name} is missing. Run scripts/get_datasets.py")
-    if path.name not in pins:
-        raise DatasetError(f"{path.name} has no SHA-256 in the lock file")
-    if sha256_of(path) != pins[path.name]:
+    try:
+        if not path.is_file():
+            raise DatasetError(f"{path.name} is missing. Run scripts/get_datasets.py")
+        if path.name not in pins:
+            raise DatasetError(f"{path.name} has no SHA-256 in the lock file")
+        found = sha256_of(path)
+    except OSError as error:
+        kind = type(error).__name__
+        raise DatasetError(f"{path.name} could not be read ({kind})") from None
+    if found != pins[path.name]:
         raise DatasetError(f"{path.name} does not match its SHA-256 in the lock file")
 
 

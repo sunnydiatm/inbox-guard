@@ -42,6 +42,6 @@ The lead updates this section at the end of each phase.
 
 - The user has approved the docs. Phase 1 went into `main` with pull request #2.
 - `develop` exists, created from the updated `main`.
-- The first pull request into `develop` also tests the merge script, which has only been seen refusing so far.
-- Next is phase 2, which needs no Gmail access. The public datasets are chosen and split. In order: build the scoring, then add the lists, the header signals and the local model, scoring each on the tuning set.
+- The merge script has done its first real merge: pull request #3 into `develop`.
+- Phase 1 is done. Phase 2 is under way and needs no Gmail access. The datasets are chosen and split, and `scripts/score.py` scores a named filter on the tuning set. Next are the lists, then the header signals, then the local model, each scored on the tuning set.
 - `gemma4:e2b` is installed in Ollama on the user's Mac, which has 16 GB of memory. In an earlier project it misread rules it was given, so measure it before relying on it.
