@@ -130,4 +130,4 @@ Tried and rejected, mostly because honest mail in a real inbox does the same ([D
 
 The signals were chosen on this same set, so these scores are somewhat optimistic. The look-alike rule was
 narrowed after a first run that caught 18, because it would have filtered honest Russian mail. No good email was hit, but with 3,795 good emails the
-true rate could still be up to 0.10%, and the set has no recent personal mail.
+true rate could still be up to 0.10%, or 0.23% among the 1,652 good emails the step looked at, and the set has no recent personal mail.
