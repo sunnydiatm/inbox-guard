@@ -1,5 +1,6 @@
 import hashlib
 import io
+import itertools
 import json
 import tarfile
 
@@ -47,9 +48,8 @@ class Corpus:
         pins[name] = hashlib.sha256(data).hexdigest()
         self.lock.write_text(json.dumps(pins))
 
-    def tuning(self, counts=None, files=None):
-        files = files or self.files
-        return list(datasets.load_tuning(self.root, files, self.lock, counts))
+    def tuning(self, counts=None):
+        return list(datasets.load_tuning(self.root, self.files, self.lock, counts))
 
     def test_set(self):
         load = datasets.load_final_test_set_to_score_once
@@ -74,36 +74,118 @@ def corpus(tmp_path):
         "offer a@example.com",
     ],
 )
-def test_one_thread_or_campaign_is_one_group(subject):
-    assert datasets.group_of(mail(subject)) == datasets.group_of(mail("offer", "other"))
+def test_replies_and_variants_share_a_subject_key(subject):
+    assert datasets.group_keys(mail(subject)) == datasets.group_keys(
+        mail("offer", "other")
+    )
 
 
-def test_different_subjects_are_different_groups():
-    assert datasets.group_of(mail("offer")) != datasets.group_of(mail("invoice"))
+LONG = "A body that is well over forty characters long, number "
 
 
-@pytest.mark.parametrize("subject", ["", "Re: 123", "[list]"])
-def test_an_empty_subject_falls_back_to_the_body(subject):
-    group = datasets.group_of(mail(subject, "one"))
-    assert group == datasets.group_of(mail("", "one", end="\r\n"))
-    assert group != datasets.group_of(mail(subject, "two"))
+def groups_of(*mails):
+    """Which mails share a group, as the index of the first mail in the same group."""
+    groups = datasets.Groups()
+    for raw in mails:
+        groups.join(datasets.group_keys(raw))
+    found = [groups.find(datasets.group_keys(raw)[0]) for raw in mails]
+    return [found.index(group) for group in found]
+
+
+def test_a_shared_long_body_joins_different_subjects():
+    one = mail("offer", LONG)
+    assert groups_of(one, mail("invoice", LONG, end="\r\n"), mail("", LONG)) == [
+        0,
+        0,
+        0,
+    ]
+    assert groups_of(one, mail("invoice", LONG + "2")) == [0, 1]
+
+
+def test_a_chain_of_shared_subjects_and_bodies_is_one_group():
+    chain = [
+        mail("offer", LONG + "1"),
+        mail("invoice", LONG + "2"),
+        mail("meeting", LONG + "3"),
+        mail("invoice", LONG + "3"),
+        mail("offer", LONG + "2"),
+    ]
+    assert groups_of(*chain, mail("unrelated", LONG + "4")) == [0, 0, 0, 0, 0, 5]
+
+
+@pytest.mark.parametrize("body", ["", "Thanks", "x" * 40])
+def test_short_bodies_and_empty_subjects_do_not_join(body):
+    assert groups_of(mail("offer", body), mail("invoice", body)) == [0, 1]
+    assert groups_of(mail("", body), mail("Re: 123", body), mail("[list]", body)) == [
+        0,
+        1,
+        2,
+    ]
+
+
+def test_group_names_do_not_depend_on_order():
+    keys = [["c", "d"], ["b", "e"], ["d", "e"], ["f"], ["a", "e"]]
+    for order in itertools.permutations(keys):
+        groups = datasets.Groups()
+        for joined in order:
+            groups.join(joined)
+        assert [groups.find(key) for key in "abcdef"] == ["a"] * 5 + ["f"]
 
 
 def test_the_split_does_not_change_between_versions():
     # Fixed values: if these change, tuning messages have leaked into the test set.
-    sides = [
-        datasets.split_of(mail(word)) for word in ("offer", "invoice", "meeting", "hi")
+    words = ("offer", "invoice", "meeting", "hi")
+    assert [
+        datasets.split_of(datasets.group_keys(mail(word))[0]) for word in words
+    ] == ["test", "tuning", "test", "tuning"]
+
+
+def test_the_split_is_about_half_and_ignores_order(tmp_path):
+    mails = [mail("x" * (i + 1), LONG + str(i // 2)) for i in range(400)]
+    found = []
+    for name, ordered in (("one", mails), ("two", mails[::-1])):
+        (tmp_path / name).mkdir()
+        corpus = Corpus(tmp_path / name)
+        corpus.add(
+            "a.tar.bz2", tar_bytes({str(i): m for i, m in enumerate(ordered[:150])})
+        )
+        corpus.add(
+            "b.tar.bz2", tar_bytes({str(i): m for i, m in enumerate(ordered[150:])})
+        )
+        found.append({m.id for m in corpus.tuning()})
+    assert found[0] == found[1]
+    assert 140 < len(found[0]) < 260
+
+
+def test_related_messages_in_different_sources_share_a_side(corpus):
+    corpus.add(
+        "a.tar.bz2",
+        tar_bytes({str(i): mail("a" * i, LONG + str(i)) for i in range(40)}),
+    )
+    corpus.add(
+        "b.tar.bz2",
+        tar_bytes({str(i): mail("b" * i, LONG + str(i)) for i in range(40)}),
+    )
+    bodies = [
+        {m.raw.split(b"\n\n")[1] for m in side}
+        for side in (corpus.tuning(), corpus.test_set())
     ]
-    assert sides == ["tuning", "test", "tuning", "test"]
+    assert bodies[0] and bodies[1] and not bodies[0] & bodies[1]
 
 
-def test_the_split_is_about_half_and_ignores_file_order(corpus):
-    mails = {f"m{i}": mail("x" * (i + 1)) for i in range(400)}
-    corpus.add("a.tar.bz2", tar_bytes(mails))
-    first = {m.id for m in corpus.tuning()}
-    corpus.add("a.tar.bz2", tar_bytes(dict(reversed(mails.items()))))
-    assert {m.id for m in corpus.tuning(files=corpus.files[-1:])} == first
-    assert 150 < len(first) < 250
+def test_neither_set_loads_from_part_of_the_sources(corpus):
+    corpus.add("a.tar.bz2", tar_bytes({"1": mail()}))
+    corpus.add("b.tar.bz2", tar_bytes({"1": mail("Other")}))
+    whole = corpus.files
+    corpus.files = whole[:1]
+    for load in (corpus.tuning, corpus.test_set):
+        with pytest.raises(DatasetError, match=r"Left out: b\.tar\.bz2"):
+            load()
+    corpus.files = whole
+    (corpus.root / "b.tar.bz2").unlink()
+    for load in (corpus.tuning, corpus.test_set):
+        with pytest.raises(DatasetError, match=r"b\.tar\.bz2 is missing"):
+            load()
 
 
 def test_the_normal_loader_never_returns_test_messages(corpus):
@@ -261,9 +343,9 @@ def test_text_before_the_first_message_is_reported():
         b"\xff\xfe\x00",
     ],
 )
-def test_a_malformed_subject_still_gets_a_side(subject):
+def test_a_malformed_subject_still_gets_a_group(subject):
     raw = b"Subject: " + subject + b"\nBroken line\n\nbody"
-    assert datasets.split_of(raw) in ("tuning", "test")
+    assert len(datasets.group_keys(raw)) == 1
 
 
 def test_header_names_are_read_without_the_body():

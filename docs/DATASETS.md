@@ -32,22 +32,28 @@ later, for example because a message is removed, a new download stops with a mis
 
 | Source | Label | Era | Tuning | Test | All |
 |---|---|---|---|---|---|
-| `spamassassin-easy` | good | old | 1,941 | 1,959 | 3,900 |
-| `spamassassin-hard` | good | old | 111 | 139 | 250 |
-| `apache` | good | recent | 1,688 | 1,272 | 2,960 |
-| `spamassassin-spam` | spam | old | 957 | 939 | 1,896 |
-| `untroubled` | spam | recent | 18,919 | 19,113 | 38,032 |
-| `nazario` | spam | recent | 420 | 463 | 883 |
-| **All** | **good** | | **3,740** | **3,370** | **7,110** |
-| **All** | **spam** | | **20,296** | **20,515** | **40,811** |
+| `spamassassin-easy` | good | old | 2,050 | 1,850 | 3,900 |
+| `spamassassin-hard` | good | old | 127 | 123 | 250 |
+| `apache` | good | recent | 1,370 | 1,590 | 2,960 |
+| `spamassassin-spam` | spam | old | 929 | 967 | 1,896 |
+| `untroubled` | spam | recent | 18,614 | 19,418 | 38,032 |
+| `nazario` | spam | recent | 434 | 449 | 883 |
+| **All** | **good** | | **3,547** | **3,563** | **7,110** |
+| **All** | **spam** | | **19,977** | **20,834** | **40,811** |
 
 Dropped: 5 files that hold commands, 1 mailbox bookkeeping entry and 8 exact duplicates. No content had both labels.
 
 ## The split
 
-- Messages are grouped by subject, ignoring reply marks, list tags, case, digits, punctuation, spaces and email addresses.
-  With no subject left, the body is used. A hash of the group picks the side, so threads and same-subject campaigns stay together.
-- The split doesn't depend on file order, the computer or which other messages are present.
+- Messages are in one group if they share a subject or a body, including through a chain of other messages. The whole group
+  goes to one side, so threads and campaigns stay together.
+- Subjects are compared without reply marks, list tags, case, digits, punctuation, spaces and email addresses. Bodies are
+  compared with their spacing evened out. Empty subjects, and bodies of 40 bytes or less, tie nothing together.
+- A hash of the group's smallest key picks the side, so file order and the computer don't matter.
+- **The split depends on which messages are present**, because one message can join two groups. That is safe because the lock
+  file pins every file. Both loading functions refuse to run if a file is missing, changed or left out. Changing the list of
+  files changes the split, so don't do it once tuning has started.
+- The largest group is 143 of 7,110 good messages (2.0%) and 211 of 40,811 spam messages (0.5%).
 - `load_tuning()` returns the tuning set only. The test set needs `load_final_test_set_to_score_once()`, which is for the single
   final score at the end of phase 2.
 - An mbox separator line is not part of the message, so it is removed, and the escaping Apache's files add to body
@@ -66,11 +72,11 @@ whether it is spam. **Don't use them as signals without checking this table.**
 | SpamAssassin sources | None |
 
 - **Sender checks can't be judged on most of this mail.** `Authentication-Results` is in all `apache` and `nazario` messages,
-  1% of `untroubled` and none of the 2002 mail. Treating a missing result as bad would catch the trap mail for the wrong reason.
-- **List headers point to good mail here.** `List-Id` is in all `apache` mail, 74% of `spamassassin-easy` and 6% of `untroubled`.
+  2% of `untroubled` and none of the 2002 mail. Treating a missing result as bad would catch the trap mail for the wrong reason.
+- **List headers point to good mail here.** `List-Id` is in all `apache` mail, 70% of `spamassassin-easy` and 6% of `untroubled`.
   In a real inbox, bulk mail has it too.
-- **Other filters' verdicts are in some messages.** `X-Spam-Status` is in all of `nazario` and 61% of `apache`, and
-  `X-Spam-Flag`, `X-Spam-Level`, `X-Spam-Score` and `X-Virus-Scanned` are in 61% of `apache`. About 12% of `apache` has
+- **Other filters' verdicts are in some messages.** `X-Spam-Status` is in all of `nazario` and 52% of `apache`, and
+  `X-Spam-Flag`, `X-Spam-Level`, `X-Spam-Score` and `X-Virus-Scanned` are in 52% of `apache`. About 9% of `apache` has
   Microsoft's `X-Forefront-Antispam-Report` and `X-Microsoft-Antispam`. None of these should be used, or shown to the model.
 
 ## Limits
@@ -80,6 +86,7 @@ whether it is spam. **Don't use them as signals without checking this table.**
 - Cold sales email, a main target of this app, is probably thinly represented. No source labels it.
 - All recent good mail is technical mailing-list mail, so it shares topics and layout as well as headers.
 - `untroubled` is 93% of the spam, so report scores for each source as well as overall.
-- Spam that repeats a body under different subjects can land on both sides. Among bodies over 40 characters, this affects
-  700 bodies and 2,671 messages, all spam, so the share of spam caught may look slightly better than it is.
+- Campaigns that change both the subject and the body a little each time can still land on both sides, so the share of spam
+  caught may look slightly better than it is. No subject, and no body over 40 bytes, is on both sides.
+- Six small groups hold both good mail and spam, because they share a subject or body. Those messages keep their own labels.
 - A few Apache messages may be spam that got through to a list.

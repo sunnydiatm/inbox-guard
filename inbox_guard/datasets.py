@@ -26,6 +26,7 @@ OLD, RECENT = "old", "recent"
 TUNING, TEST = "tuning", "test"
 
 MAX_MESSAGE_BYTES = 25_000_000
+SHORT_BODY_BYTES = 40  # bodies up to this long don't tie messages together
 
 
 class DatasetError(Exception):
@@ -60,6 +61,7 @@ class Counts:
     skipped: Counter = field(default_factory=Counter)  # (source, reason)
     duplicates: Counter = field(default_factory=Counter)  # source
     conflicts: Counter = field(default_factory=Counter)  # source
+    groups: Counter = field(default_factory=Counter)  # (label, group)
 
 
 def _spamassassin(archive: str, source: str, label: str) -> DataFile:
@@ -266,9 +268,13 @@ def _clean(raw: bytes) -> bytes | str:
 # Splitting
 
 
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def message_id(raw: bytes) -> str:
     """A hash of the content that ignores line-ending style and final blank lines."""
-    return hashlib.sha256(raw.replace(b"\r\n", b"\n").rstrip(b"\n")).hexdigest()
+    return _sha256(raw.replace(b"\r\n", b"\n").rstrip(b"\n"))
 
 
 def _decoded(value: bytes) -> str:
@@ -305,21 +311,48 @@ def normalised_subject(subject: bytes) -> str:
     return re.sub(r"[\W\d_]+", "", text)
 
 
-def group_of(raw: bytes) -> str:
-    """The same for messages in one thread or campaign, to keep them on one side."""
+def group_keys(raw: bytes) -> list[str]:
+    """What ties a message to others: its subject, and its body unless that is short."""
+    keys = []
     subject = next((value for name, value in headers(raw) if name == "subject"), b"")
     if normalised := normalised_subject(subject):
-        return f"subject:{normalised}"
+        keys.append(f"subject:{_sha256(normalised.encode('utf-8', 'replace'))}")
     parts = re.split(rb"\r?\n\r?\n", raw, maxsplit=1)
     body = b" ".join(parts[1].split()) if len(parts) > 1 else b""
-    return f"body:{hashlib.sha256(body).hexdigest()}"
+    if len(body) > SHORT_BODY_BYTES:
+        keys.append(f"body:{_sha256(body)}")
+    return keys or [f"alone:{message_id(raw)}"]
 
 
-def split_of(raw: bytes) -> str:
-    digest = hashlib.sha256(
-        f"inbox-guard-split-1:{group_of(raw)}".encode("utf-8", "replace")
+class Groups:
+    """Joins keys seen in one message, so that chains of shared keys form one group."""
+
+    def __init__(self) -> None:
+        self._parent: dict[str, str] = {}
+
+    def join(self, keys: list[str]) -> None:
+        first, *rest = (self.find(key) for key in keys)
+        for other in rest:
+            # The smallest key leads, so the name of a group doesn't depend on order.
+            first, other = sorted((self.find(first), other))
+            self._parent[other] = first
+
+    def find(self, key: str) -> str:
+        """The smallest key in the group."""
+        root = key
+        while (parent := self._parent.setdefault(root, root)) != root:
+            root = parent
+        while key != root:
+            self._parent[key], key = root, self._parent[key]
+        return root
+
+
+def split_of(group: str) -> str:
+    return (
+        TUNING
+        if int(_sha256(f"inbox-guard-split-1:{group}".encode())[:2], 16) < 128
+        else TEST
     )
-    return TUNING if digest.digest()[0] < 128 else TEST
 
 
 # Loading
@@ -343,10 +376,17 @@ def _load(
     pins = read_pins(lock)
     for file in files:
         check_file(root / file.name, pins)
-    # The first pass finds content that has both labels.
+    # Groups depend on every message, so a partial set would change the split.
+    if left_out := pins.keys() - {file.name for file in files}:
+        raise DatasetError(
+            f"All files are needed for the split. Left out: {min(left_out)}"
+        )
+    # The first pass builds the groups, and finds content that has both labels.
+    groups = Groups()
     labels: dict[str, set[str]] = {}
     for message in _messages(files, root, Counts()):
         labels.setdefault(message.id, set()).add(message.label)
+        groups.join(group_keys(message.raw))
     seen: set[str] = set()
     for message in _messages(files, root, counts):
         if len(labels[message.id]) > 1:
@@ -355,7 +395,9 @@ def _load(
             counts.duplicates[message.source] += 1
         else:
             seen.add(message.id)
-            side = split_of(message.raw)
+            group = groups.find(group_keys(message.raw)[0])
+            side = split_of(group)
+            counts.groups[message.label, group] += 1
             counts.kept[message.source, message.label, message.era, side] += 1
             if side == split:
                 yield message

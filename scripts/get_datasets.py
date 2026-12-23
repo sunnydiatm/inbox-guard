@@ -83,6 +83,13 @@ def summarise(files, root: Path, lock: Path) -> None:
         tuning, test = by_label[label, "tuning"], by_label[label, "test"]
         print(row("all", label, "", tuning, test, tuning + test))
 
+    print("\nLargest groups that share a subject or body")
+    for label in (datasets.GOOD, datasets.SPAM):
+        sizes = sorted(
+            (n for (of, _), n in counts.groups.items() if of == label), reverse=True
+        )
+        print(f"  {label}: {', '.join(map(str, sizes[:5]))} of {sum(sizes)} messages")
+
     print("\nDropped")
     for (source, reason), number in sorted(counts.skipped.items()):
         print(f"  {source}: {number} skipped, {reason}")
