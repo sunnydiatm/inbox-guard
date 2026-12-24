@@ -25,6 +25,7 @@ from tests.test_score_final import Setup, commit, git, make_corpus
 ROOT = Path(__file__).resolve().parent.parent
 REAL_CONFIDENCE = local_model.confidence  # before Setup replaces it
 REAL_CHECK = local_model.require_model
+REAL_VERSION = local_model.ollama_version
 
 
 @pytest.fixture
@@ -65,6 +66,46 @@ def test_an_email_that_the_model_answers_with_nothing_does_not_block_the_run(
         ollama.close()
     assert any(question.endswith(target) for question in questions)
     assert codes[-1] == 0, f"stuck after {len(set(questions))} emails: {setup.err}"
+
+
+def test_a_model_too_slow_for_real_emails_is_an_outage(setup, monkeypatch):
+    """After 5 emails, everything longer than the made-up question times out.
+
+    A busy Mac or too little memory can do this, as the question is much shorter than
+    most emails. If each email is then saved as an error, the only try is wasted.
+    """
+    healthy = local_model.confidence
+    slow = True
+
+    def confidence(text):
+        if slow and len(setup.asked) >= 5 and len(text) > 80:
+            raise local_model.ModelError(local_model.Problem.UNREACHABLE)
+        return healthy(text)
+
+    monkeypatch.setattr(local_model, "confidence", confidence)
+    code = setup.run()
+    _, *lines = map(json.loads, setup.progress.read_text().splitlines())
+    errors = [line for line in lines if line[2]]
+    assert len(errors) <= 5, f"{len(errors)} of {len(setup.messages)} saved as errors"
+    assert code == 1
+    slow = False
+    assert setup.run() == 0
+
+
+def test_an_odd_version_of_ollama_stays_out_of_the_files(setup, monkeypatch):
+    ollama = FakeOllama()
+    monkeypatch.setattr(local_model, "PORT", ollama.port)
+    monkeypatch.setattr(local_model, "ollama_version", REAL_VERSION)
+    try:
+        for version in ("SECRET words", "SECRET\n", ["SECRET"], "S" * 51):
+            ollama.raw_reply = json.dumps({"version": version}).encode()
+            assert setup.run() == 0  # run() looks for SECRET on the screen
+            assert json.loads(setup.record.read_text())["ollama"] == "unknown"
+            assert b"SECRET" not in b"".join(setup.files())
+        ollama.raw_reply = b"SECRET"
+        assert setup.refused("Ollama's reply can't be read")
+    finally:
+        ollama.close()
 
 
 HOSTILE = [
