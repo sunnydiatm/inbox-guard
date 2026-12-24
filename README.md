@@ -17,10 +17,11 @@ Work in progress. The filter has its three steps, and nothing here connects to a
   inside words or with Cyrillic or Greek letters posing as Latin ones. **It catches very little:** 17 of 20,511 spam emails
   on the tuning set, and none of the 3,795 good ones. Signals that caught more could also hide wanted mail, so they were left out.
   Replies are skipped: this step has no opinion on an email with an `In-Reply-To` or `References` header.
-- The third step: a local model in Ollama. It filters an email if the model is very sure that it is junk. On the tuning set it
+- The third step: a local model in Ollama. It filters an email if the model finds junk at least about 4.5 times as likely as wanted. On the tuning set it
   filtered 3 of 3,795 good emails and caught about 1 in 8 recent spam emails, and 44% of the spam from 2002. **Read the limits before relying on it:**
   it skips replies, so it judged only 1,642 of those good emails, and the set has no recent newsletters, receipts or personal mail
-  ([Results](docs/RESULTS.md#what-the-model-scores-mean)). Hostile text in an email can talk it out of filtering. If Ollama is off when
+  ([Results](docs/RESULTS.md#what-the-model-scores-mean)). Hostile text in an email can talk it out of filtering, and in a few tries
+  it got a wanted email filtered. If Ollama is off when
   a filter is scored, the score isn't valid.
 
 The lists are empty for now, because there is no storage or chat to fill them. The filters that can be scored are

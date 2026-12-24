@@ -342,16 +342,6 @@ def test_no_refusal_uses_up_the_try(final, monkeypatch, capfd, ollama):
     assert final.run() == 0
 
 
-def test_the_threshold_in_the_code_today_is_refused(final, monkeypatch):
-    """Until the threshold is measured, the real one is infinite."""
-    source = (ROOT / "inbox_guard" / "local_model.py").read_text()
-    if 'THRESHOLD = float("inf")' not in source:
-        pytest.skip("the threshold has been measured")
-    monkeypatch.setattr(local_model, "THRESHOLD", float("inf"))
-    assert final.run(name="lists+headers+model") == 1
-    assert final.loads == 0
-
-
 def test_a_model_that_is_listed_but_cannot_answer_can_still_be_repaired(final, ollama):
     """It gets past the first check. The same command has to work later."""
     ollama.mode = "error"
