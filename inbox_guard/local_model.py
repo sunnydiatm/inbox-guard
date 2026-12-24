@@ -168,6 +168,8 @@ def _cut(sock: socket.socket) -> None:
 
 
 def _read_answer(reply: dict) -> float | None:
+    if _is_empty_answer(reply):
+        return None
     answer, found = None, {}
     with suppress(KeyError, IndexError, TypeError):
         first = reply["logprobs"][0]
@@ -182,6 +184,21 @@ def _read_answer(reply: dict) -> float | None:
     # number for it makes the model look less sure than it was, never more.
     lowest = min(found.values())
     return found.get(JUNK, lowest) - found.get(WANTED, lowest)
+
+
+def _is_empty_answer(reply: dict) -> bool:
+    """Whether the model finished without a word, which Ollama reports like this.
+
+    Any other reply without probabilities is an error, as it could mean that Ollama has
+    changed. Taking that for an unclear answer would hide it.
+    """
+    message = reply.get("message")
+    return (
+        reply.get("done") is True
+        and isinstance(message, dict)
+        and message.get("content") == ""
+        and not reply.get("logprobs")
+    )
 
 
 def _is_logprob(value: object) -> bool:
