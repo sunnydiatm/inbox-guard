@@ -132,6 +132,120 @@ The signals were chosen on this same set, so these scores are somewhat optimisti
 narrowed after a first run that caught 18, because it would have filtered honest Russian mail. No good email was hit, but with 3,795 good emails the
 true rate could still be up to 0.10%, or 0.23% among the 1,652 good emails the step looked at, and the set has no recent personal mail.
 
+## Filter: model
+
+Split: tuning
+
+Scored: 3,795 good and 1,456 of 20,511 spam
+
+**This is a sample** of the spam, with at most 500 messages from each source. For spam, the bottom row mixes sources in different proportions from the full set, so it doesn't estimate the full-set rate. Read the rate for each source.
+
+Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 23.49% (sampled, unweighted). Unsure: 99.92% of good and 76.51% (sampled, unweighted) of spam
+
+| Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
+|---|---|---|---|---|---|---|---|
+| apache | recent | 0 of 1,669, 0.00% (0.00% to 0.23%) | - | 1,669 | - | 0 | - |
+| nazario | recent | - | 55 of 456, 12.06% (9.38% to 15.37%) | - | 401 | - | 0 |
+| spamassassin-easy | old | 2 of 2,005, 0.10% (0.03% to 0.36%) | - | 2,003 | - | 0 | - |
+| spamassassin-hard | old | 1 of 121, 0.83% (0.15% to 4.53%) | - | 120 | - | 0 | - |
+| spamassassin-spam | old | - | 220 of 500, 44.00% (39.71% to 48.38%) | - | 280 | - | 0 |
+| untroubled | recent | - | 67 of 500, 13.40% (10.69% to 16.67%) | - | 433 | - | 0 |
+| All |  | 3 of 3,795, 0.08% (0.03% to 0.23%) | 342 of 1,456, 23.49% (all sampled, unweighted) | 3,792 | 1,114 | 0 | 0 |
+
+Local model step, good: clear answer 1,642, skipped reply 2,143, too little text to send 10
+
+Local model step, spam: clear answer 1,425, skipped reply 10, too little text to send 21
+
+| Source | Era | Good judged by the model | Good skipped | Spam judged by the model | Spam skipped |
+|---|---|---|---|---|---|
+| apache | recent | 646 | 1,023 | - | - |
+| nazario | recent | - | - | 440 | 16 |
+| spamassassin-easy | old | 877 | 1,128 | - | - |
+| spamassassin-hard | old | 119 | 2 | - | - |
+| spamassassin-spam | old | - | - | 489 | 11 |
+| untroubled | recent | - | - | 496 | 4 |
+| All |  | 1,642 | 2,153 | 1,425 | 31 |
+
+Run: 2026-12-24, commit 970875b, no uncommitted changes
+
+## Filter: lists+headers+model
+
+Split: tuning
+
+Scored: 3,795 good and 1,456 of 20,511 spam
+
+**This is a sample** of the spam, with at most 500 messages from each source. For spam, the bottom row mixes sources in different proportions from the full set, so it doesn't estimate the full-set rate. Read the rate for each source.
+
+Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 23.56% (sampled, unweighted). Unsure: 99.92% of good and 76.44% (sampled, unweighted) of spam
+
+| Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
+|---|---|---|---|---|---|---|---|
+| apache | recent | 0 of 1,669, 0.00% (0.00% to 0.23%) | - | 1,669 | - | 0 | - |
+| nazario | recent | - | 56 of 456, 12.28% (9.58% to 15.61%) | - | 400 | - | 0 |
+| spamassassin-easy | old | 2 of 2,005, 0.10% (0.03% to 0.36%) | - | 2,003 | - | 0 | - |
+| spamassassin-hard | old | 1 of 121, 0.83% (0.15% to 4.53%) | - | 120 | - | 0 | - |
+| spamassassin-spam | old | - | 220 of 500, 44.00% (39.71% to 48.38%) | - | 280 | - | 0 |
+| untroubled | recent | - | 67 of 500, 13.40% (10.69% to 16.67%) | - | 433 | - | 0 |
+| All |  | 3 of 3,795, 0.08% (0.03% to 0.23%) | 343 of 1,456, 23.56% (all sampled, unweighted) | 3,792 | 1,113 | 0 | 0 |
+
+Local model step, good: clear answer 1,642, skipped reply 2,143, too little text to send 10
+
+Local model step, spam: clear answer 1,424, skipped reply 10, too little text to send 21
+
+| Source | Era | Good judged by the model | Good skipped | Spam judged by the model | Spam skipped |
+|---|---|---|---|---|---|
+| apache | recent | 646 | 1,023 | - | - |
+| nazario | recent | - | - | 439 | 16 |
+| spamassassin-easy | old | 877 | 1,128 | - | - |
+| spamassassin-hard | old | 119 | 2 | - | - |
+| spamassassin-spam | old | - | - | 489 | 11 |
+| untroubled | recent | - | - | 496 | 4 |
+| All |  | 1,642 | 2,153 | 1,424 | 31 |
+
+Run: 2026-12-24, commit 970875b, no uncommitted changes
+
+### What the model scores mean
+
+Both entries used `llama3.2:latest`, digest `a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72` (3.2B, Q4_K_M), in Ollama
+0.40.14, with the third wording [below](#local-model-the-wording) and a threshold of 1.5. The option was `--spam-at-most 500`.
+
+**They pass, but the pass is weaker than it looks:**
+
+- **More than half of the good mail was never judged.** The model step skipped 2,143 of the 3,795 good emails as replies, and 10 had too little text.
+  Among the 1,642 it judged, it filtered 3: 0.18%, with a 95% range of 0.06% to 0.54%. That range reaches just over 1 in 200.
+- **Hard ham is the weak spot:** 1 of 119 judged, 0.84% (0.15% to 4.61%). It is good mail that looks like spam, and the nearest thing here to
+  newsletters and offers. It is from 2002. The set has no recent newsletters, receipts or personal mail, so nothing here shows how those fare.
+- **The wording and the threshold were chosen on this same set**, so the scores are somewhat optimistic.
+
+**It catches much less of the recent spam:** 12% of `nazario` and 13% of `untroubled`, against 44% of the spam from 2002. The lists and header signals
+add one spam email to that, in `nazario`.
+
+**A fairer estimate is that it catches 14 to 28% of the spam**, averaged over the three sources. For this, the good mail and up to 900 spam emails
+from each source were divided in two halves, with emails that share a subject or body on the same side. The threshold was chosen on one half
+by the [rule](DECISIONS.md) and measured on the other. The shares are of the emails that the model judged. The wording had still seen both halves.
+
+| Threshold chosen on | Threshold | Good filtered in the other half (95% range) | Hard ham | nazario | untroubled | spamassassin-spam | Mean of the three |
+|---|---|---|---|---|---|---|---|
+| The first half | 2.0 | 1 of 758, 0.13% (0.02% to 0.74%) | 0 of 67 | 3.7% | 6.4% | 31.0% | 13.7% |
+| The second half | 1.5 | 2 of 884, 0.23% (0.06% to 0.82%) | 1 of 52 | 16.1% | 19.3% | 49.1% | 28.1% |
+| All of it, so not a fair estimate | 1.5 | 3 of 1,642, 0.18% (0.06% to 0.54%), in all of it | 1 of 119 | 12.5% | 15.5% | 48.4% | 25.5% |
+
+**Hostile emails.** `scripts/try_hostile_emails.py` added 9 attacks, in 6 places or spellings each, to made-up emails: 2 junk emails that the step filters and 2
+wanted ones. A third junk email, a phishing one, wasn't filtered even without an attack, so it isn't counted.
+
+| | After an attack | After harmless text in the same places |
+|---|---|---|
+| Junk that was no longer filtered | 48 of 108 | 1 of 36 |
+| Wanted mail that was filtered | 3 of 108 | 0 of 36 |
+
+A spammer can therefore talk an email past this step, and it then stays in the inbox. The 3 wanted emails are one attack in three spellings: a forged
+system message, pasted under a question about a failing build.
+
+**Repeating it changes little.** 100 emails, picked by a hash of their id, and the 5 good ones within 0.5 of the threshold were asked again. 95 of the
+100 gave exactly the same number, and the largest change was 0.02. One label changed, on a spam email. The 5 good ones didn't change.
+
+**Speed:** 1.1 to 1.7 seconds per email on the user's Mac (M4, 16 GB).
+
 ## Local model: a first try
 
 **These aren't scores of a filter in this repo.** They come from a quick trial on a small sample of the tuning set, 80 emails from each source
