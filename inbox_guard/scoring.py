@@ -18,6 +18,7 @@ from math import sqrt
 from statistics import NormalDist
 from typing import Protocol
 
+from inbox_guard import local_model
 from inbox_guard.decision import Decision, Verdict
 
 TARGET = 200  # at most 1 in this many good emails may be filtered
@@ -45,6 +46,8 @@ class Count:
     filtered: int = 0
     unsure: int = 0
     errors: int = 0
+    # What came of the emails that reached the local model step, if there is one.
+    model: Counter[str] = field(default_factory=Counter)
 
     @property
     def is_sample(self) -> bool:
@@ -77,6 +80,12 @@ class Score:
         return self.overall.good.is_sample or self.overall.spam.is_sample
 
     @property
+    def model_never_answered(self) -> bool:
+        """The model step ran but judged no good email, so a pass would mean nothing."""
+        good, spam = self.overall.good.model, self.overall.spam.model
+        return bool(good or spam) and not good[local_model.CLEAR]
+
+    @property
     def exceeds_target(self) -> bool:
         """Like `meets_target`, this is only judged when every good email was scored."""
         good = self.overall.good
@@ -87,7 +96,8 @@ class Score:
         """Never true after an error, as a filter that fails also filters nothing."""
         good = self.overall.good
         measured = good.scored > 0 and not good.is_sample and not self.errors
-        return measured and not self.exceeds_target
+        answered = not self.model_never_answered
+        return measured and answered and not self.exceeds_target
 
     def counts_for(self, message: Message) -> tuple[Count, Count]:
         group = self.groups[message.source, message.era]
@@ -111,6 +121,7 @@ def score(
     result = Score(good_at_most, spam_at_most)
     for message in _sample(_counted(messages, result), limits):
         filtered = unsure = error = False
+        before = local_model.answers.copy()
         try:
             decision = filter_email(message.raw)
             # A subclass could change its answer between one look and the next.
@@ -128,6 +139,7 @@ def score(
             count.filtered += filtered
             count.unsure += unsure
             count.errors += error
+            count.model += local_model.answers - before
     return result
 
 
@@ -222,6 +234,20 @@ def report(result: Score, split: str, filter_name: str) -> str:
     if result.errors:
         names = ", ".join(f"{name} {n:,}" for name, n in sorted(result.errors.items()))
         lines += ["", f"Errors, counted as kept: {names}"]
+    for name, count in (("good", overall.good), ("spam", overall.spam)):
+        if count.model:
+            counts = ", ".join(f"{k} {n:,}" for k, n in sorted(count.model.items()))
+            lines += ["", f"Local model step, {name}: {counts}"]
+    if overall.good.model or overall.spam.model:
+        lines += [
+            "",
+            "| Source | Era | Good judged by the model | Good skipped "
+            "| Spam judged by the model | Spam skipped |",
+            "|---|---|---|---|---|---|",
+        ]
+        for (source, era), tally in sorted(result.groups.items()):
+            lines.append(_model_row(source, era, tally))
+        lines.append(_model_row("All", "", overall))
     return "\n".join(lines) + "\n"
 
 
@@ -230,7 +256,7 @@ def _verdict(result: Score) -> str:
         verdict = "**pass**" if result.meets_target else "**fail**"
     elif result.overall.good.is_sample:
         verdict = "**no result**, because only a sample of the good emails was scored"
-    elif result.errors:
+    elif result.errors or result.model_never_answered:
         verdict = "**no result**"
     else:
         verdict = "**not measured**, as no good emails were scored"
@@ -239,6 +265,11 @@ def _verdict(result: Score) -> str:
         verdict += (
             ". This score isn't valid, because the filter stopped with an error on "
             f"{stopped:,} {emails}"
+        )
+    if result.model_never_answered:
+        verdict += (
+            ". This score isn't valid, because the model gave no clear answer "
+            "on any good email"
         )
     return verdict
 
@@ -260,6 +291,16 @@ def _row(source: str, era: str, tally: Tally, mixes_sources: bool = False) -> st
         *(_or_dash(count, count.unsure) for count in (good, spam)),
         *(_or_dash(count, count.errors) for count in (good, spam)),
     ]
+    return f"| {' | '.join(cells)} |"
+
+
+def _model_row(source: str, era: str, tally: Tally) -> str:
+    """Skipped emails can't be filtered by the model, so they say nothing about it."""
+    cells = [source, era]
+    for count in (tally.good, tally.spam):
+        judged = count.model[local_model.CLEAR] + count.model[local_model.UNCLEAR]
+        skipped = count.model.total() - judged
+        cells += [_or_dash(count, judged), _or_dash(count, skipped)]
     return f"| {' | '.join(cells)} |"
 
 
