@@ -123,6 +123,7 @@ class FakeOllama:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 question = json.loads(body)["messages"][1]["content"]
+                made_up = script.MADE_UP_EMAIL in question  # not one of the emails
                 mode = fake.mode
                 if fake.fail_after is not None and len(fake.asked) >= fake.fail_after:
                     mode = fake.fail_mode
@@ -141,7 +142,8 @@ class FakeOllama:
                     self.end_headers()
                     self.wfile.write(b'{"logprobs"')
                 else:
-                    fake.asked.append(question)
+                    if not made_up:
+                        fake.asked.append(question)
                     self.reply(json.dumps(fake.answer(question)).encode())
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -374,6 +376,8 @@ def test_the_record_is_on_disk_before_any_email_reaches_the_filter(final, monkey
         "filter",
         "spam_at_most",
         "model",
+        "ollama",
+        "python",
     }
     assert status == f"?? {script.RECORD}"  # Git shows it, so it gets committed
     assert PRIVATE not in text
@@ -792,12 +796,12 @@ def test_a_run_that_checked_the_record_too_early_leaves_the_other_one_alone(
     final, ollama, monkeypatch
 ):
     """The second run looks for a record, then the first one starts and is stopped at
-    its first email, and then the second run goes on."""
+    its second email, and then the second run goes on."""
     real = script.Progress
 
     def first_run_gets_in_between(folder):
         monkeypatch.setattr(script, "Progress", real)
-        ollama.fail_after = 0
+        ollama.fail_after = 1  # with 0, it would be refused before the start
         assert final.main("model") == 1
         ollama.fail_after = None
         return real(folder)

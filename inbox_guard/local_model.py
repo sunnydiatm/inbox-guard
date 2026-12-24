@@ -13,10 +13,12 @@ problem.
 
 import http.client
 import json
+import re
 import socket
 import threading
 from collections import Counter
 from contextlib import suppress
+from enum import StrEnum
 
 from inbox_guard.decision import Decision, Verdict
 from inbox_guard.email_text import email_text, first_headers
@@ -54,6 +56,23 @@ THRESHOLD = float("inf")
 REASON = "the local model is very sure that it is unwanted"
 
 
+class Problem(StrEnum):
+    """Every text that a ModelError can have. None can hold any of an email."""
+
+    CLOUD = f"{MODEL} runs in Ollama's cloud, not here"
+    OTHER_VERSION = (
+        f"{MODEL} is another version than the one that was measured. The filter has to "
+        "be measured again before it can use this one"
+    )
+    NOT_INSTALLED = f"{MODEL} is not installed. Run: ollama pull {MODEL}"
+    REFUSED = "Ollama refused the request"
+    TOO_LONG = "Ollama's reply is too long"
+    UNREACHABLE = "Ollama can't be reached, or took too long"
+    UNREADABLE = "Ollama's reply can't be read"
+    NO_TIME_LIMIT = "the time limit for Ollama can't be set"
+    NO_PROBABILITIES = "Ollama's reply has no probabilities"
+
+
 class ModelError(Exception):
     """The model can't be used: it is off, missing, slow, or its reply is broken."""
 
@@ -80,14 +99,18 @@ def require_model() -> None:
     for model in models if isinstance(models, list) else ():
         if isinstance(model, dict) and model.get("name") == MODEL:
             if model.get("remote_host") or model.get("remote_model"):
-                raise ModelError(f"{MODEL} runs in Ollama's cloud, not here")
+                raise ModelError(Problem.CLOUD)
             if model.get("digest") != DIGEST:
-                raise ModelError(
-                    f"{MODEL} is another version than the one that was measured. The "
-                    "filter has to be measured again before it can use this one"
-                )
+                raise ModelError(Problem.OTHER_VERSION)
             return
-    raise ModelError(f"{MODEL} is not installed. Run: ollama pull {MODEL}")
+    raise ModelError(Problem.NOT_INSTALLED)
+
+
+def ollama_version() -> str:
+    """The version of Ollama, or "unknown" if it doesn't say. Raises if it is off."""
+    version = _request("GET", "/api/version").get("version")
+    known = isinstance(version, str) and re.fullmatch(r"[\w.+-]{1,50}", version)
+    return version if known else "unknown"
 
 
 def confidence(text: str) -> float | None:
@@ -136,23 +159,23 @@ def _request(method: str, path: str, body: dict | None = None) -> dict:
         )
         response = connection.getresponse()
         if response.status != 200:
-            raise ModelError("Ollama refused the request")
+            raise ModelError(Problem.REFUSED)
         data = response.read(MAX_REPLY_BYTES + 1)
         if len(data) > MAX_REPLY_BYTES:
-            raise ModelError("Ollama's reply is too long")
+            raise ModelError(Problem.TOO_LONG)
         reply = json.loads(data)
     except (OSError, http.client.HTTPException):
-        problem = "Ollama can't be reached, or took too long"
+        problem = Problem.UNREACHABLE
     except (ValueError, RecursionError):
-        problem = "Ollama's reply can't be read"
+        problem = Problem.UNREADABLE
     except RuntimeError:  # there is no room for another thread
-        problem = "the time limit for Ollama can't be set"
+        problem = Problem.NO_TIME_LIMIT
     finally:
         if deadline:
             deadline.cancel()
         connection.close()
     if not problem and not isinstance(reply, dict):
-        problem = "Ollama's reply can't be read"
+        problem = Problem.UNREADABLE
     if problem:
         raise ModelError(problem)
     return reply
@@ -176,7 +199,7 @@ def _read_answer(reply: dict) -> float | None:
         answer = first["token"]
         found = {item["token"]: item["logprob"] for item in first["top_logprobs"]}
     if not found or not all(_is_logprob(value) for value in found.values()):
-        raise ModelError("Ollama's reply has no probabilities")
+        raise ModelError(Problem.NO_PROBABILITIES)
     # The answer has to be the likeliest token as well. Anything else is odd.
     if answer not in (WANTED, JUNK) or found.get(answer) != max(found.values()):
         return None

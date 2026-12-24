@@ -15,7 +15,8 @@ catches nothing, so a real filter has to pass and also catch spam.
 
 The line with the target therefore also shows the spam caught and the share of emails the filter was unsure about.
 
-Each entry is the unchanged output of `uv run python scripts/score.py <filter name>`, with any options it was given. A limit on spam
+Each entry is the unchanged output of `uv run python scripts/score.py <filter name>`, with any options it was given. Only the final
+entry, for the final test set, comes from `scripts/score_final.py`, which can score that set once. A limit on spam
 shows in the entry as a sample. The datasets folder doesn't, and can't change a score, because every file is checked.
 
 ## Filter: keep-everything

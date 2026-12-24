@@ -5,6 +5,7 @@ the program that is started runs from a copy with its own list of files.
 """
 
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -68,6 +69,8 @@ class Setup:
         self.loads = 0
         self.down_after = None  # the number of questions, then `failure`
         self.failure = local_model.ModelError("SECRET")
+        self.breaks_on = None  # words of an email that the model always fails on
+        self.broken = []
 
         load = datasets.load_final_test_set_to_score_once
 
@@ -79,11 +82,17 @@ class Setup:
         monkeypatch.setattr(datasets, "REPO", self.repo)
         monkeypatch.setattr(local_model, "THRESHOLD", 1.0)
         monkeypatch.setattr(local_model, "require_model", lambda: None)
+        monkeypatch.setattr(local_model, "ollama_version", lambda: "1.0")
         monkeypatch.setattr(local_model, "confidence", self.confidence)
 
     def confidence(self, text):
         if len(self.asked) == self.down_after:
             raise self.failure
+        if text == script.MADE_UP_EMAIL:
+            return None
+        if self.breaks_on and self.breaks_on in text:
+            self.broken.append(text)
+            raise local_model.ModelError(local_model.Problem.REFUSED)
         self.asked.append(text)
         if re.search("(good|spam) [a-d]a", text):
             return None  # an unclear answer
@@ -211,11 +220,11 @@ def test_only_the_filters_with_the_model_step_need_the_model():
 
 def test_a_missing_model_is_refused_before_the_test_set_is_read(setup, monkeypatch):
     def missing():
-        raise local_model.ModelError("not installed")
+        raise local_model.ModelError(local_model.Problem.NOT_INSTALLED)
 
     monkeypatch.setattr(local_model, "require_model", missing)
     assert setup.run() == 1
-    assert setup.err == "Refused: not installed\n"
+    assert "is not installed. Run: ollama pull" in setup.err
     assert setup.loads == 0
     assert not setup.record.exists()
 
@@ -255,6 +264,8 @@ def test_the_record_is_complete_before_the_first_email_is_scored(setup, monkeypa
         "filter": "spy",
         "spam_at_most": 4,
         "model": None,
+        "ollama": None,
+        "python": platform.python_version(),
     }
     assert json.loads(setup.record.read_text()) == found[0]
 
@@ -324,9 +335,48 @@ def test_damaged_files_are_refused(setup):
         setup.record.write_text(text)
         assert setup.refused("damaged")
     setup.record.write_bytes(record)
-    for line in (b"SECRET\n", b'["id", "SECRET", null, []]\n', b"[1]\n"):
-        setup.progress.write_bytes(progress + line)
-        assert setup.refused("damaged")
+    first = progress.splitlines(keepends=True)[1]
+    new = "0" * 64
+    lines = [
+        ["id", "SECRET", None, []],
+        [1],
+        1,
+        None,
+        [["id"], "keep", None, []],
+        [new, "keep", None],
+        [new, "keep", None, "clear answer"],
+        [new, "keep", None, ["SECRET"]],
+        [new, "keep", None, [["clear answer"]]],
+        [new, "keep", None, None],
+        [new, "keep", "ValueError", []],
+        [new, None, None, []],
+        [new, None, "SECRET words", []],
+        [new, None, "", []],
+        [new, None, 7, []],
+        [new, True, None, []],
+    ]
+    for line in (first, b"SECRET\n", b"\n", b"\xff\n", b"[" * 99_999 + b"\n") + tuple(
+        json.dumps(line).encode() + b"\n" for line in lines
+    ):
+        setup.progress.write_bytes(progress + line + first)
+        assert setup.refused("line 22 of final-score-progress.jsonl is damaged")
+        assert "Remove it and all lines after it" in setup.err
+    setup.progress.write_bytes(b"[]\n" + progress)
+    assert setup.refused("line 1 of final-score-progress.jsonl is damaged")
+    # What the message advises works.
+    setup.progress.write_bytes(progress)
+    assert setup.run() == 0
+
+
+def test_a_saved_email_that_is_not_in_the_test_set_is_refused(setup):
+    setup.interrupt()
+    asked = len(setup.asked)
+    tuning = setup.corpus.tuning()[0].id
+    with setup.progress.open("a") as file:
+        file.write(json.dumps([tuning, "keep", None, []]) + "\n")
+    assert setup.run() == 1
+    assert "Refused: line 22 of" in setup.err
+    assert len(setup.asked) == asked
 
 
 def test_a_second_run_at_the_same_time_is_refused(setup):
@@ -349,7 +399,7 @@ def test_a_resumed_run_gives_the_same_report(setup, committed, arguments):
     setup.forget()
 
     good = sum(message.label == "good" for message in setup.messages)
-    setup.interrupt(0, *arguments)
+    setup.interrupt(1, *arguments)
     assert setup.out == ""
     if committed:
         commit(setup.repo, "The record")
@@ -358,6 +408,136 @@ def test_a_resumed_run_gives_the_same_report(setup, committed, arguments):
     assert setup.run(*arguments) == 0
     assert setup.out == expected
     assert setup.asked == asked  # each email once, in the same order
+
+
+def test_an_email_that_always_breaks_the_model_is_an_error_after_3_tries(setup):
+    message = setup.messages[10]
+    setup.breaks_on = message.raw.split(b"\n\n")[1].decode().strip()
+    assert setup.run() == 0
+    assert len(setup.broken) == 3
+    assert len(setup.asked) == len(setup.messages) - 1
+    assert "Errors, counted as kept: ModelError 1" in setup.out
+    assert "isn't valid" in setup.out
+    assert "**pass**" not in setup.out
+    lines = [json.loads(line) for line in setup.progress.read_text().splitlines()]
+    assert [line for line in lines[1:] if line[2]] == [
+        [message.id, None, "ModelError", []]
+    ]
+    first, setup.breaks_on = setup.out, None
+    assert setup.run() == 0
+    assert setup.out == first  # it is final
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_an_email_that_works_on_another_try_is_no_error(setup, monkeypatch, failures):
+    assert setup.run() == 0
+    expected = setup.out
+    setup.forget()
+    confidence, left = local_model.confidence, [None] * failures
+
+    def shaky(text):
+        if text != script.MADE_UP_EMAIL and len(setup.asked) == 4 and left:
+            left.pop()
+            raise local_model.ModelError(local_model.Problem.UNREACHABLE)
+        return confidence(text)
+
+    monkeypatch.setattr(local_model, "confidence", shaky)
+    assert setup.run() == 0
+    assert not left
+    assert setup.out == expected
+
+
+def test_an_outage_shows_a_reason_only_from_the_fixed_list(setup):
+    setup.failure = local_model.ModelError(local_model.Problem.UNREACHABLE)
+    setup.interrupt(5)
+    assert "can't be used (Ollama can't be reached, or took too long)." in setup.err
+    setup.failure = local_model.ModelError("SECRET")  # run() checks that it is hidden
+    setup.interrupt(5)
+
+
+def test_a_model_that_cannot_answer_does_not_use_up_the_only_try(setup):
+    setup.failure = local_model.ModelError(local_model.Problem.REFUSED)
+    setup.down_after = 0
+    assert setup.refused("Ollama refused the request")
+    assert not setup.record.exists()
+    setup.down_after = None
+    assert setup.run() == 0
+
+
+@pytest.mark.parametrize("what", ["Ollama", "python"])
+def test_another_version_cannot_resume(setup, monkeypatch, what):
+    setup.interrupt()
+    with monkeypatch.context() as patch:
+        if what == "Ollama":
+            patch.setattr(local_model, "ollama_version", lambda: "2.0")
+        else:
+            patch.setattr(platform, "python_version", lambda: "2.0")
+        assert setup.refused(what)
+    assert setup.run() == 0
+
+
+@pytest.mark.parametrize(
+    ("reply", "version"),
+    [
+        ({"version": "0.40.14"}, "0.40.14"),
+        ({}, "unknown"),
+        ({"version": 1}, "unknown"),
+        ({"version": "a b"}, "unknown"),
+    ],
+)
+def test_the_version_of_ollama(monkeypatch, reply, version):
+    asked = []
+    monkeypatch.setattr(
+        local_model, "_request", lambda *request: asked.append(request) or reply
+    )
+    assert local_model.ollama_version() == version
+    assert asked == [("GET", "/api/version")]
+
+
+def test_an_uncommitted_record_in_another_worktree_counts(setup, tmp_path):
+    other = tmp_path / "an other"
+    git(setup.repo, "worktree", "add", "-q", "--detach", str(other))
+    (other / script.RECORD).write_text("{}")
+    assert setup.refused("another worktree")
+    (other / script.RECORD).unlink()
+    assert setup.run() == 0
+
+
+def test_a_failed_progress_message_is_not_an_email_error(setup, monkeypatch):
+    assert setup.run() == 0
+    expected = setup.out
+    setup.forget()
+    write = tuning_script.os.write
+
+    def broken(file, data):
+        if data.startswith(b"Scoring"):
+            raise BrokenPipeError
+        return write(file, data)
+
+    monkeypatch.setattr(tuning_script, "PROGRESS_SECONDS", 0)
+    monkeypatch.setattr(tuning_script.os, "write", broken)
+    assert setup.run() == 0
+    assert setup.out == expected
+
+
+def test_a_failed_record_leaves_nothing_behind(setup, monkeypatch):
+    def full(*arguments):
+        raise OSError("SECRET")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(script.os, "link", full)
+        assert setup.run() == 1
+    assert "Is the disk full?" in setup.err
+    assert git(setup.repo, "status", "--porcelain") == ""
+    assert not list((setup.repo / ".git").glob("final-score*"))
+    assert setup.run() == 0
+
+
+def test_the_record_never_replaces_another_one(setup):
+    setup.record.write_text("first")
+    with pytest.raises(script.Refused):
+        script.write_record({})
+    assert setup.record.read_text() == "first"
 
 
 def test_an_outage_is_not_saved_as_a_result(setup):
@@ -413,7 +593,7 @@ def test_a_full_disk_stops_the_run_and_is_not_an_email_error(setup, monkeypatch)
     with monkeypatch.context() as patch:
         patch.setattr(script.Progress, "save", full)
         assert setup.run() == 1
-    assert "can't be saved" in setup.err
+    assert "Is the disk full?" in setup.err
     assert setup.out == ""
     assert setup.run() == 0
 
@@ -561,8 +741,11 @@ def test_no_test_can_load_the_real_final_test_set(real_names, monkeypatch):
 
 
 def test_the_script_itself_cannot_reach_it_from_a_test(real_names, monkeypatch, capfd):
+    repo = real_names / "repo"  # not the real one, which has a record some day
+    repo.mkdir()
+    monkeypatch.setattr(datasets, "REPO", repo)
     monkeypatch.setattr(script, "identify_run", lambda *_: ({}, False))
     arguments = ["headers", "--use-the-only-try", "--datasets", str(real_names)]
     assert script.main(arguments) == 1
     assert capfd.readouterr().err.splitlines()[-1] == "Failed: AssertionError"
-    assert not (ROOT / script.RECORD).exists()
+    assert not (repo / script.RECORD).exists()

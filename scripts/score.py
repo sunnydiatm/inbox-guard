@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import date
 from pathlib import Path
 from typing import NoReturn
@@ -40,7 +40,10 @@ class Screen:
         os.write(self._out, f"{text}\n".encode())
 
     def tell(self, text: str) -> None:
-        os.write(self._err, f"{text}\n".encode())
+        # The terminal may be gone. Raised while scoring, that would look like an error
+        # of the filter on that email.
+        with suppress(OSError):
+            os.write(self._err, f"{text}\n".encode())
 
 
 @contextmanager
