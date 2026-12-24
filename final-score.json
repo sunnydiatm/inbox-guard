@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-24",
+  "commit": "545ce096d7ccf83e542c575ce86f3c2f4e8f3dff",
+  "filter": "lists+headers+model",
+  "spam_at_most": 500,
+  "model": "a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72",
+  "ollama": "0.40.14",
+  "python": "3.14.10"
+}
