@@ -55,7 +55,8 @@ The code accepts only the exact version that is being measured. If Ollama ever o
 **The final run.** Start it from a commit with no uncommitted changes. As soon as it says that the only try has started, commit
 `final-score.json`, alone. Change nothing else in the repo, and don't update Ollama or Python, until the report is there. If the run
 is interrupted, give the same command again, with the same datasets folder, and it goes on where it stopped. `caffeinate` keeps a
-Mac awake.
+Mac awake. The finished report is also kept in the datasets folder, as `final-score-report.json`, but copy it into
+`docs/RESULTS.md` right away.
 
 The download needs `bsdtar`. macOS includes it. On Ubuntu, install the `libarchive-tools` package. The datasets are real
 people's email: they stay in `datasets/`, which Git ignores. Read [Datasets](docs/DATASETS.md) before downloading them.

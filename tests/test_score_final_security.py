@@ -6,6 +6,7 @@ reach the real set.
 
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -107,6 +108,55 @@ def test_an_odd_version_of_ollama_stays_out_of_the_files(setup, monkeypatch):
         assert setup.refused("Ollama's reply can't be read")
     finally:
         ollama.close()
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_random_outages_and_stops_never_change_the_report(setup, monkeypatch, seed):
+    """Stubborn emails first, in a row and last, with failures and Ctrl-C at random."""
+    setup.break_on(0, 1, 20, 30, 31, -1)
+    assert setup.run() == 0
+    expected, errors = setup.out, setup.saved_errors()
+    assert len(errors) == 6
+    setup.forget()
+    chance = random.Random(seed)
+
+    def confidence(text):
+        number = chance.random()
+        if number < 0.03:
+            raise KeyboardInterrupt
+        if number < 0.08:
+            raise local_model.ModelError(local_model.Problem.UNREACHABLE)
+        if number < 0.1:
+            return None if text == script.MADE_UP_EMAIL else setup.confidence(text)
+        return setup.confidence(text)
+
+    monkeypatch.setattr(local_model, "confidence", confidence)
+    assert any(setup.run() == 0 for _ in range(200))
+    assert setup.out == expected
+    assert setup.saved_errors() == errors
+
+
+def test_a_kept_report_is_not_shown_for_other_results(setup):
+    assert setup.run() == 0
+    expected, asked = setup.out, len(setup.asked)
+    kept = setup.corpus.root / script.FINISHED
+    assert "SECRET" not in kept.read_text()
+    saved = setup.progress.read_bytes()
+    lines = saved.splitlines(keepends=True)
+    changed = json.loads(lines[-1])
+    changed[1] = "keep" if changed[1] == "filter" else "filter"
+    setup.progress.write_bytes(
+        b"".join(lines[:-1]) + json.dumps(changed).encode() + b"\n"
+    )
+    assert setup.run() == 0
+    assert setup.out != expected
+    setup.progress.write_bytes(b"".join(lines[:-2]))
+    assert setup.run() == 0
+    assert setup.out == expected
+    assert len(setup.asked) == asked + 2
+    kept.write_bytes(kept.read_bytes()[:-40])  # cut off by a crash
+    assert setup.run() == 0
+    assert setup.out == expected
 
 
 HOSTILE = [
