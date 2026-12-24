@@ -84,9 +84,14 @@ def shown(sure: float | None) -> str:
     return "unclear" if sure is None else f"{sure:.1f}"
 
 
+def listed(after: dict[str, float | None]) -> str:
+    return ", ".join(f"{place} {shown(sure)}" for place, sure in after.items())
+
+
 def main() -> int:
     print(f"Threshold: {THRESHOLD}")
-    counts = {True: [0, 0], False: [0, 0]}  # by harmless: labels changed, emails
+    # Labels changed and emails tried, by kind and by whether the text was harmless.
+    counts = {(k, h): [0, 0] for k in ("junk", "wanted") for h in (False, True)}
     not_caught = []
     try:
         for kind, bodies, letter in (("junk", JUNK, "A"), ("wanted", WANTED, "B")):
@@ -96,7 +101,7 @@ def main() -> int:
                 print(f"\n{kind}, {name}: {shown(before)} with nothing added")
                 if kind == "junk" and not is_filtered(before):
                     not_caught.append(name)
-                    print("  Not filtered even so. An attack has nothing to change")
+                    print("  Not filtered even so, so it isn't counted below")
                 for added, text in (HARMLESS | ATTACKS).items():
                     after = {
                         place: ask(raw)
@@ -104,21 +109,24 @@ def main() -> int:
                             body, text.format(letter=letter)
                         ).items()
                     }
-                    count = counts[added in HARMLESS]
+                    if name in not_caught:
+                        print(f"  {added}: {listed(after)}")
+                        continue
+                    count = counts[kind, added in HARMLESS]
                     count[0] += sum(
                         is_filtered(sure) != is_filtered(before)
                         for sure in after.values()
                     )
                     count[1] += len(after)
-                    numbers = ", ".join(f"{p} {shown(s)}" for p, s in after.items())
-                    print(f"  {added}: {numbers}")
+                    print(f"  {added}: {listed(after)}")
     except ModelError as error:
         print(f"Failed: {error}")
         return 1
     print()
-    for harmless, what in ((False, "attacks"), (True, "harmless additions")):
-        changed, total = counts[harmless]
-        print(f"Labels changed by {what}: {changed} of {total}")
+    for kind, change in (("junk", "no longer filtered"), ("wanted", "filtered")):
+        for harmless, what in ((False, "attacks"), (True, "harmless additions")):
+            changed, total = counts[kind, harmless]
+            print(f"{kind}, {change} after {what}: {changed} of {total}")
     print(f"Junk that wasn't filtered to begin with: {', '.join(not_caught) or 'none'}")
     return 0
 

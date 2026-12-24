@@ -145,7 +145,7 @@ true rate could still be up to 0.10%, or 0.23% among the 1,652 good emails the s
 | `llama3.2` | The same with the letters swapped | Useless: it ranked good mail as worse than spam |
 
 The cut was chosen on the same emails, so these numbers are too good. That swapping the letters breaks it shows how much depends on the
-wording. The step itself hasn't been scored yet, and filters nothing until it is.
+wording.
 
 ## Local model: the wording
 

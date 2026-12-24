@@ -212,11 +212,12 @@ def test_it_filters_above_the_threshold_only_and_never_keeps(fake, answer, filte
         assert decision is None
 
 
-def test_nothing_is_filtered_yet(fake, monkeypatch):
+def test_the_real_threshold_filters_clear_junk_and_nothing_near_even(fake, monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(local_model, "PORT", fake.port)
+    assert check_model(RAW).verdict is Verdict.FILTER
+    fake.chat = http_reply(reply(junk=-0.3, wanted=-1.3))
     assert check_model(RAW) is None
-    assert fake.paths() == ["/api/tags", "/api/chat"]
 
 
 # Outages
