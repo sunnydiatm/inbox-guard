@@ -4,7 +4,7 @@ Filters unwanted email out of a Gmail inbox in the background, with a chat to co
 
 ## Status
 
-Work in progress. The third step of the filter is not measured yet, and nothing here connects to a mailbox. What works now:
+Work in progress. The filter has its three steps, and nothing here connects to a mailbox. What works now:
 
 - The decision type: keep, filter or unsure. Only a clear "filter" would move an email out of the inbox.
 - Downloading public email datasets, checking them, and splitting them into a tuning set and a final test set.
@@ -18,8 +18,8 @@ Work in progress. The third step of the filter is not measured yet, and nothing 
   on the tuning set, and none of the 3,795 good ones. Signals that caught more could also hide wanted mail, so they were left out.
   Replies are skipped: this step has no opinion on an email with an `In-Reply-To` or `References` header.
 
-- The third step: a local model in Ollama. The code is there, but **it filters nothing yet**. Its wording is chosen, but its
-  threshold hasn't been measured. If Ollama is off when a filter is scored, the score isn't valid. Replies are skipped here too.
+- The third step: a local model in Ollama. It filters an email if the model is very sure that it is junk. The threshold was
+  chosen on the tuning set, and the scores follow in [Results](docs/RESULTS.md). If Ollama is off when a filter is scored, the score isn't valid. Replies are skipped here too.
 
 The lists are empty for now, because there is no storage or chat to fill them. The filters that can be scored are
 `keep-everything` (a baseline), `lists`, `headers`, `lists+headers`, `model` and `lists+headers+model`. The first two filter nothing
@@ -39,7 +39,7 @@ The model step also needs [Ollama](https://ollama.com/), running on the same com
 ollama pull llama3.2
 ```
 
-The code accepts only the exact version that is being measured. If Ollama ever offers a newer one, the filter says so and doesn't use it.
+The code accepts only the exact version that was measured. If Ollama ever offers a newer one, the filter says so and doesn't use it.
 
 ## Commands
 

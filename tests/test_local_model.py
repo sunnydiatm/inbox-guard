@@ -21,7 +21,7 @@ from inbox_guard.scoring import report, score
 SECRET = "SECRET words that must never show up in any reason or error, Bob"
 RAW = f"From: SECRET <s@example.com>\nSubject: SECRET\n\n{SECRET}".encode()
 REPLY = b"In-Reply-To: <1@example.com>\n" + RAW
-MEASURED = local_model.THRESHOLD  # before a test sets another one
+THRESHOLD = local_model.THRESHOLD  # before a test sets another one
 INSTALLED = {"name": local_model.MODEL, "digest": local_model.DIGEST}
 FILTERED = Decision(Verdict.FILTER, "the local model is very sure that it is unwanted")
 
@@ -121,11 +121,14 @@ def test_it_filters_only_when_very_sure(ollama):
     assert check_model(RAW) is check_model_or_keep(RAW) is None
 
 
-def test_nothing_is_filtered_until_the_threshold_is_measured(ollama, monkeypatch):
-    """Provisional: replace this once local_model.py has a measured threshold."""
-    monkeypatch.setattr(local_model, "THRESHOLD", MEASURED)
-    assert float("inf") == MEASURED
+def test_the_measured_threshold_is_used(ollama, monkeypatch):
+    """A change here needs new scores in docs/RESULTS.md."""
+    assert THRESHOLD == 1.5
+    monkeypatch.setattr(local_model, "THRESHOLD", THRESHOLD)
+    ollama.reply = answer(B=-0.25, A=-1.75)
     assert check_model(RAW) is None
+    ollama.reply = answer(B=-0.25, A=-1.875)
+    assert check_model(RAW) == FILTERED
 
 
 def test_the_threshold_itself_is_not_enough(ollama, monkeypatch):

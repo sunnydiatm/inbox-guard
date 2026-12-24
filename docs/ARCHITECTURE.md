@@ -22,8 +22,8 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
   3. A local Ollama model. It answers with one letter, wanted or junk, and the step uses how much more likely the model found one
      than the other. Only a number above a fixed threshold filters. Anything else is no opinion, and so is a slow or unavailable
      model, or an email with little text.
-     Replies, meaning any email with `In-Reply-To` or `References`, aren't sent to the model. The step can't keep an email either.
-     The threshold isn't measured yet, so for now this step filters nothing.
+     Replies, meaning any email with `In-Reply-To` or `References`, aren't sent to the model. The step can't keep an email either. The
+     threshold was chosen on the tuning set.
 - **Mailbox:** the only code that talks to Gmail. It can read, label, archive and undo, and has no function to delete or send.
 - **Database:** a local SQLite file of decisions, lists and undo history, kept outside the repo.
 - **Chat:** a web page served only to this computer. The model turns a request into one of a fixed set of commands, and code runs it.
