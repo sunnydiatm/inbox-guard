@@ -148,6 +148,37 @@ def test_a_letter_that_is_not_the_likeliest_token_is_no_opinion(ollama, other):
     assert check_model(RAW) is None
 
 
+EMPTY = {"message": {"role": "assistant", "content": ""}, "done": True}
+
+
+@pytest.mark.parametrize("extra", [{}, {"done_reason": "stop"}, {"logprobs": None}])
+def test_a_finished_reply_without_a_word_is_an_unclear_answer(
+    ollama, monkeypatch, extra
+):
+    monkeypatch.setattr(local_model, "answers", local_model.Counter())
+    ollama.reply = {**EMPTY, **extra}
+    assert check_model(RAW) is None
+    assert local_model.answers == {local_model.UNCLEAR: 1}
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"done": False},
+        {"done": None},
+        {"done": "true"},
+        {"message": {"content": "B"}},
+        {"message": {"content": None}},
+        {"message": {}},
+        {"message": None},
+        {"logprobs": [{}]},
+    ],
+)
+def test_any_other_reply_without_probabilities_is_an_outage(ollama, changed):
+    ollama.reply = {**EMPTY, **changed}
+    assert_unusable()
+
+
 def test_a_letter_that_is_not_listed_never_adds_confidence(ollama, monkeypatch):
     monkeypatch.setattr(local_model, "THRESHOLD", 4.0)
     ollama.reply = answer(B=-0.0001, C=-3.0, D=-2.0)
