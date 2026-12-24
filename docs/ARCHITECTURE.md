@@ -19,7 +19,10 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
      for now. Forwarded and list mail often fails honestly, and public email can't show how often. List headers aren't
      either: in the tuning set they are far more common in good mail than in spam. Replies, meaning any email with `In-Reply-To`
      or `References`, are skipped.
-  3. A local Ollama model. If it is unsure, slow or unavailable, the email is kept.
+  3. A local Ollama model. It answers with one letter, wanted or junk, and the step uses how much more likely the model found one
+     than the other. Only a number above a fixed threshold filters. Anything else is no opinion, and so is a slow or unavailable
+     model, or an email with little text. The step can't keep an email either. The threshold isn't measured yet, so for now this
+     step filters nothing.
 - **Mailbox:** the only code that talks to Gmail. It can read, label, archive and undo, and has no function to delete or send.
 - **Database:** a local SQLite file of decisions, lists and undo history, kept outside the repo.
 - **Chat:** a web page served only to this computer. The model turns a request into one of a fixed set of commands, and code runs it.
@@ -28,9 +31,14 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
 
 These are requirements for the phases that build each part, and each needs a test.
 
-- **Hostile email:** the filter model gets no tools. Its reply must be a known label and a short reason, or it counts as unsure.
-- **The model stays local:** the app accepts only an Ollama address on this computer and a named, installed model. Otherwise it doesn't start.
-- **Logs:** they hold the message id and verdict only. The model's reason may quote an email, so it stays in the database.
+- **Hostile email:** the filter model gets no tools. It writes one letter, and only the
+  probabilities of the two letters are used. Reasons are fixed text. It sees From, Subject and the readable body, cut to a fixed length
+  and inside marks. Angle brackets in the email become round ones, so it can't write the end mark or a control token such as `<|eot_id|>`.
+  Without that, Ollama does read such a token in an email as a real one.
+- **The model stays local:** the address is fixed in the code, and nothing can change it. The app accepts one named, installed model, in the exact version that
+  was measured. Otherwise it doesn't start: it has to call `require_model()` first, which says what is wrong. The same check runs before
+  every email. If the model changes or stops later, emails stay in the inbox. The app then has to show that too, which isn't built yet.
+- **Logs:** they hold the message id and verdict only. Reasons are fixed text, so they can't quote an email.
 - **Chat commands** are chosen from the user's own words, with no email text or model reason in the model's context.
   Code, not the model, writes the confirmation, showing the exact address and effect.
 - **Chat page:** email and model text is shown as plain text, and the page loads nothing from the internet.
@@ -40,6 +48,11 @@ These are requirements for the phases that build each part, and each needs a tes
   API description lists narrower ones, such as `gmail.messages.modify`, which phase 3 tries first. Either way, the mailbox
   code refuses any label outside a fixed list, above all `TRASH` and `SPAM`.
 - **Watch-only is the default.** Moving mail has to be switched on.
+
+## Large emails
+
+An email of 25 MB made of tiny headers takes the header reader about 14 seconds. The model step reads only the start of the headers, but
+the lists and header signals read them all. Settle this before real mail is connected.
 
 ## Gmail's sender check
 

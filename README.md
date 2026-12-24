@@ -4,7 +4,7 @@ Filters unwanted email out of a Gmail inbox in the background, with a chat to co
 
 ## Status
 
-Work in progress. Only the first two steps of the filter exist, and nothing here connects to a mailbox. What works now:
+Work in progress. The third step of the filter is not measured yet, and nothing here connects to a mailbox. What works now:
 
 - The decision type: keep, filter or unsure. Only a clear "filter" would move an email out of the inbox.
 - Downloading public email datasets, checking them, and splitting them into a tuning set and a final test set.
@@ -18,10 +18,12 @@ Work in progress. Only the first two steps of the filter exist, and nothing here
   on the tuning set, and none of the 3,795 good ones. Signals that caught more could also hide wanted mail, so they were left out.
   Replies are skipped: this step has no opinion on an email with an `In-Reply-To` or `References` header.
 
-The lists are empty for now, because there is no storage or chat to fill them. The filters that can be scored are
-`keep-everything` (a baseline), `lists`, `headers` and `lists+headers`. The first two filter nothing on the public email.
+- The third step: a local model in Ollama. The code is there, but **it filters nothing yet**. Its wording is still being compared
+  and its threshold hasn't been measured. If Ollama is off when a filter is scored, the score isn't valid.
 
-Next is the local model, which has to do nearly all the work.
+The lists are empty for now, because there is no storage or chat to fill them. The filters that can be scored are
+`keep-everything` (a baseline), `lists`, `headers`, `lists+headers`, `model` and `lists+headers+model`. The first two filter nothing
+on the public email. The last two need Ollama.
 
 ## Setup
 
@@ -31,6 +33,14 @@ You need Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
 uv sync
 ```
 
+The model step also needs [Ollama](https://ollama.com/), running on the same computer, and this model (2 GB):
+
+```
+ollama pull llama3.2
+```
+
+The code accepts only the exact version that is being measured. If Ollama ever offers a newer one, the filter says so and doesn't use it.
+
 ## Commands
 
 | Command | What it does |
@@ -39,6 +49,7 @@ uv sync
 | `uv run ruff check && uv run ruff format --check` | Checks the code |
 | `uv run python scripts/get_datasets.py` | Downloads the datasets (about 150 MB) and prints counts |
 | `uv run python scripts/score.py keep-everything` | Scores the named filter on the tuning set. `--help` lists the filters and options |
+| `uv run python scripts/try_hostile_emails.py` | Sends made-up hostile emails to the real model and counts changed labels. Needs Ollama, and stops until the threshold is measured |
 
 The download needs `bsdtar`. macOS includes it. On Ubuntu, install the `libarchive-tools` package. The datasets are real
 people's email: they stay in `datasets/`, which Git ignores. Read [Datasets](docs/DATASETS.md) before downloading them.

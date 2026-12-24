@@ -13,6 +13,7 @@ from functools import partial
 from inbox_guard.decision import Decision, Verdict
 from inbox_guard.header_signals import check_headers
 from inbox_guard.lists import Lists, check_lists
+from inbox_guard.local_model import check_model
 
 Step = Callable[[bytes], Decision | None]
 
@@ -42,9 +43,13 @@ def first_sure(*steps: Step) -> Callable[[bytes], Decision]:
 # Empty, because public email has no owner whose lists could be used.
 _no_lists = partial(check_lists, Lists())
 
+# These are for scoring, so they use the form of the model step that raises if the model
+# can't be used. The app must use check_model_or_keep instead.
 FILTERS: dict[str, Callable[[bytes], Decision]] = {
     "keep-everything": keep_everything,
     "lists": first_sure(_no_lists),
     "headers": first_sure(check_headers),
     "lists+headers": first_sure(_no_lists, check_headers),
+    "model": first_sure(check_model),
+    "lists+headers+model": first_sure(_no_lists, check_headers, check_model),
 }
