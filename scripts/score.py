@@ -22,7 +22,7 @@ from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from inbox_guard import datasets, local_model
+from inbox_guard import datasets
 from inbox_guard.decision import Decision
 from inbox_guard.filters import FILTERS
 from inbox_guard.scoring import report, safe_type_name, score
@@ -120,13 +120,11 @@ def run(options: argparse.Namespace, screen: Screen) -> int:
             return 1
         code = describe_run()  # first, as the code could change during a long run
         screen.tell("Reading the tuning set")
-        local_model.answers.clear()
         result = score(
             datasets.load_tuning(options.datasets),
             with_progress(FILTERS[options.filter], screen),
             spam_at_most=options.spam_at_most,
         )
-        result.model_answers = local_model.answers.copy()
         screen.show(report(result, datasets.TUNING, options.filter))
         screen.show(code)
         return 0

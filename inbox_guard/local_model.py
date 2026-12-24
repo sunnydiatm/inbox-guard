@@ -19,7 +19,8 @@ from collections import Counter
 from contextlib import suppress
 
 from inbox_guard.decision import Decision, Verdict
-from inbox_guard.email_text import email_text
+from inbox_guard.email_text import email_text, first_headers
+from inbox_guard.headers import is_reply
 
 # The only address there is. Nothing can set another one: no option and no environment
 # variable. http.client uses no proxy and follows no redirect.
@@ -59,6 +60,7 @@ class UnreadableEmail(Exception):
 
 
 # What came of each email since the program started, for scoring. Numbers only.
+REPLY = "skipped reply"
 NOT_SENT = "too little text to send"
 UNCLEAR = "unclear answer"
 CLEAR = "clear answer"
@@ -187,18 +189,21 @@ def _is_logprob(value: object) -> bool:
 def check_model(raw: bytes) -> Decision | None:
     """FILTER if the model is very sure that the email is junk, otherwise None.
 
+    A reply isn't sent to the model at all. docs/DECISIONS.md says why.
+
     Raises ModelError if the model can't be used, and UnreadableEmail if reading the
     email fails.
     """
-    text, failed = None, False
+    text, reply, failed = None, False, False
     try:
-        text = email_text(raw)
+        reply = is_reply(first_headers(raw))
+        text = None if reply else email_text(raw)
     except Exception:  # its message can hold text from the email, so it isn't passed on
         failed = True
     if failed:
         raise UnreadableEmail("the email can't be read")
     if text is None:
-        answers[NOT_SENT] += 1
+        answers[REPLY if reply else NOT_SENT] += 1
         return None
     sure = confidence(text)
     answers[UNCLEAR if sure is None else CLEAR] += 1

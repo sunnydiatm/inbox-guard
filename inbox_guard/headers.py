@@ -2,6 +2,7 @@
 
 import codecs
 import re
+from collections.abc import Container
 from email.errors import MessageError
 from email.header import decode_header
 
@@ -37,6 +38,11 @@ def headers(raw: bytes) -> list[tuple[str, bytes]]:
         else:
             lines = []
     return [(name, b" ".join(lines).strip()) for name, lines in found]
+
+
+def is_reply(names: Container[str]) -> bool:
+    """Whether the headers tie an email to an earlier one. Anybody can add them."""
+    return "in-reply-to" in names or "references" in names
 
 
 def decode_bytes(data: bytes, charset: str | None) -> str:

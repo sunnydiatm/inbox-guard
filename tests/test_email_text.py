@@ -180,6 +180,14 @@ def test_only_alternatives_replace_each_other():
         ("<svg><g hidden><path/>no</g>yes</svg>", "yes"),
         ("<b style='font-size:0'>no<i style='font-size:100%'>no</i></b>yes", "yes"),
         ("<b style='font-size:0'>no<i style='font-size:1rem'>yes", "yes"),
+        ("<b style='font-size:0'>no<i style='font:bold 12px/1.5 Arial'>yes", "yes"),
+        ("<b style='font-size:0'>no<font size=2>yes</font>no</b>", "yes"),
+        ("<b style='font-size:0'>no<i style='font:inherit'>no</i></b>yes", "yes"),
+        ("<b style='font:0/0 a'>no</b>yes", "yes"),
+        ("<b style='font:700 12px a'>yes</b>", "yes"),
+        ("<b style='visibility:hidden'>no<i style='visibility:visible'>yes", "yes"),
+        ("<b hidden>no<i style='visibility:visible'>no</i></b>yes", "yes"),
+        ("<p hidden>no<table><tr><td>yes</table>", "yes"),
         ("<p style='max-height:0;overflow:hidden'>no</p>yes", "yes"),
         ("<p style='display&#58;none'>no</p>yes", "yes"),
         ("</div></p></b>yes", "yes"),
@@ -199,7 +207,25 @@ def test_html_structure(source, expected):
 # Charsets
 
 
-@pytest.mark.parametrize("label", ["us-ascii", "iso-8859-1", "no-such", "base64"])
+def test_other_names_of_charsets():
+    for label, charset, letter in (
+        ("windows-874", "cp874", "\u0e01"),
+        ("x-sjis", "cp932", "\u3042"),
+    ):
+        kind = f"Content-Type: text/plain; charset={label}"
+        raw = mail("@", kind).replace(b"@", (letter * 50).encode(charset))
+        assert email_text(raw).endswith(letter * 50)
+
+
+@pytest.mark.parametrize("named", ["utf-16", "UTF-16LE", "utf32"])
+def test_a_page_cannot_name_a_charset_that_it_cannot_be_in(named):
+    source = f'<meta charset="{named}"><p>{BODY} \u20ac</p>'
+    assert email_text(mail(source, "Content-Type: text/html")).endswith("\u20ac")
+
+
+@pytest.mark.parametrize(
+    "label", ["windows-1252", "us-ascii", "iso-8859-1", "no-such", "base64"]
+)
 def test_utf_8_under_another_name_is_read(label):
     raw = mail(f"{BODY} \u20ac", f"Content-Type: text/plain; charset={label}")
     assert email_text(raw).endswith("\u20ac")

@@ -20,6 +20,7 @@ from inbox_guard.scoring import report, score
 
 SECRET = "SECRET words that must never show up in any reason or error, Bob"
 RAW = f"From: SECRET <s@example.com>\nSubject: SECRET\n\n{SECRET}".encode()
+REPLY = b"In-Reply-To: <1@example.com>\n" + RAW
 MEASURED = local_model.THRESHOLD  # before a test sets another one
 INSTALLED = {"name": local_model.MODEL, "digest": local_model.DIGEST}
 FILTERED = Decision(Verdict.FILTER, "the local model is very sure that it is unwanted")
@@ -357,24 +358,30 @@ def test_a_crash_while_reading_raises_when_scoring_and_quotes_nothing(monkeypatc
 
 def scored(*raws):
     """Scores made-up good emails, as scripts/score.py does."""
-    local_model.answers.clear()
     messages = [
-        datasets.Message(str(n), raw, "good", "made up", "recent")
+        datasets.Message(f"{n}{label}", raw, label, "made up", "recent")
         for n, raw in enumerate(raws)
+        for label in (["good", "spam"] if n else ["good"])
     ]
     result = score(messages, FILTERS["model"])
-    result.model_answers = local_model.answers.copy()
     return result, report(result, "tuning", "model")
 
 
 def test_the_report_counts_what_the_model_did_not_judge(ollama):
     ollama.reply = WANTED
-    result, text = scored(RAW, RAW, b"From: a@example.com\n\nok")
+    result, text = scored(RAW, REPLY, REPLY, b"From: a@example.com\n\nok")
     assert result.meets_target
-    assert (
-        "\nEmails that reached the local model step: "
-        "clear answer 2, too little text to send 1\n"
-    ) in text
+    shared = "skipped reply 2, too little text to send 1\n"
+    assert f"\nLocal model step, good: clear answer 1, {shared}" in text
+    assert f"\nLocal model step, spam: {shared}" in text
+    assert len(ollama.questions()) == 1
+
+
+@pytest.mark.parametrize("name", ["In-Reply-To", "REFERENCES"])
+def test_a_reply_is_not_sent_to_the_model(ollama, name):
+    raw = f"{name}: <1@example.com>\n".encode() + RAW
+    assert check_model(raw) is check_model_or_keep(raw) is None
+    assert ollama.requests == []
 
 
 @pytest.mark.parametrize("raw", [RAW, b"From: a@example.com\n\nok"])

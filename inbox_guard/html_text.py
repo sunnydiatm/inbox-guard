@@ -15,6 +15,9 @@ _COMMENT_END = re.compile(r"--!?>")
 _TAG_END_OR_QUOTE = re.compile(r">|=\s*([\"'])")
 _ATTRIBUTE = re.compile(r"([^\s=/\"'>]+)(?:\s*=\s*(\"[^\"]*\"?|'[^']*'?|[^\s>]*))?")
 _ZERO = re.compile(r"(?=[.]?0)0*[.]?0*(?:[a-z]+|%)?")
+_FONT_SIZE = re.compile(
+    r"(?:^|\s)([\d.]+(?:[a-z]+|%)|0|(?:x+-)?(?:small|large)|medium)(?=[\s/]|$)"
+)
 MAX_ATTRIBUTES = 2_000  # characters that are looked at in one tag
 
 # What is in these isn't HTML, so a "<" means nothing, and only the end tag ends them.
@@ -34,7 +37,7 @@ _INLINE = set(_names("a abbr b big code em font i s small span strong sub sup tt
 _EMPTY = set(_names("area base br col embed hr img input link meta source wbr"))
 _BLOCKS = _names(
     "address article aside blockquote center div dl footer form h1 h2 h3 h4 h5 h6 "
-    "header hr main nav ol p pre section ul"
+    "header hr main nav ol p pre section table ul"
 )
 
 # Elements whose end tag may be left out. A new one of the first names ends an open one
@@ -56,7 +59,8 @@ _HUGE_NUMBER = re.compile(r"&#(?:[0-9]{8,}|[xX][0-9a-fA-F]{7,});?")
 class _Element(NamedTuple):
     name: str
     hidden: bool  # with everything in it
-    tiny: bool  # letters of size 0, unless something in it sets another size
+    unseen: bool = False  # visibility:hidden, unless something in it is visible
+    tiny: bool = False  # letters of size 0, unless something in it sets another size
 
 
 def html_text(source: str) -> str:
@@ -122,7 +126,7 @@ class _Page:
 
     @property
     def is_visible(self) -> bool:
-        return not self._open or not (self._open[-1].hidden or self._open[-1].tiny)
+        return not self._open or not any(self._open[-1][1:])
 
     def open(self, name: str, attributes: str) -> None:
         if name in _ENDS:
@@ -134,13 +138,14 @@ class _Page:
         in_drawing = self._places["svg"] or self._places["math"]
         if name in _EMPTY or (in_drawing and attributes.endswith("/")):
             return
-        hidden, tiny = _look(attributes[:MAX_ATTRIBUTES])
-        parent = self._open[-1] if self._open else _Element("", False, False)
+        hidden, unseen, tiny = _look(name, attributes[:MAX_ATTRIBUTES])
+        parent = self._open[-1] if self._open else _Element("", False)
         self._places[name].append(len(self._open))
         self._open.append(
             _Element(
                 name,
                 parent.hidden or hidden or name in _NOT_SHOWN,
+                parent.unseen if unseen is None else unseen,
                 parent.tiny if tiny is None else tiny,
             )
         )
@@ -166,34 +171,45 @@ class _Page:
             self._places[self._open.pop().name].pop()
 
 
-def _look(attributes: str) -> tuple[bool, bool | None]:
-    """Whether an element is hidden, and whether its letters have size 0, if it says."""
-    lower = attributes.lower()
-    if "hidden" not in lower and "style" not in lower:
-        return False, None
-    found: dict[str, str] = {}
-    for name, value in _ATTRIBUTE.findall(lower):
-        found.setdefault(name, value.strip("\"'"))
-    style = {}
-    for rule in "".join(_unescape(found.get("style", "")).split()).split(";"):
-        name, _, value = rule.partition(":")
-        style[name] = value.removesuffix("!important")
+def _look(name: str, attributes: str) -> tuple[bool, bool | None, bool | None]:
+    """What an element says of itself: hidden, unseen and tiny, as in _Element.
 
-    def is_zero(name: str) -> bool:
-        return bool(_ZERO.fullmatch(style.get(name, "")))
+    The last two are None if it doesn't say, and then it is as what it is in.
+    """
+    lower = attributes.lower()
+    if not any(word in lower for word in ("hidden", "style", "size")):
+        return False, None, None
+    found: dict[str, str] = {}
+    for attribute, value in _ATTRIBUTE.findall(lower):
+        found.setdefault(attribute, value.strip("\"'"))
+    style = {}
+    size = "medium" if name == "font" and "size" in found else ""
+    for rule in _unescape(found.get("style", "")).split(";"):
+        key, _, value = rule.partition(":")
+        key = key.strip()
+        value = " ".join(value.replace("!", " !").split())
+        value = value.removesuffix("!important").strip()
+        style[key] = value
+        if key == "font-size":
+            size = value
+        elif key == "font" and (named := _FONT_SIZE.search(value)):
+            size = named[1]
+
+    def is_zero(key: str) -> bool:
+        return bool(_ZERO.fullmatch(style.get(key, "")))
 
     hidden = (
         "hidden" in found
         or style.get("display") == "none"
-        or style.get("visibility") == "hidden"
         or is_zero("opacity")
         or (is_zero("max-height") and style.get("overflow") == "hidden")
     )
-    size = style.get("font-size", "")
+    unseen = {"hidden": True, "visible": False}.get(style.get("visibility", ""))
+    if _ZERO.fullmatch(size):
+        return hidden, unseen, True
     # A relative size, such as 100%, is still 0 in an element of size 0.
-    if not size or (size.endswith(("em", "%")) and not size.endswith("rem")):
-        return hidden, True if is_zero("font-size") else None
-    return hidden, is_zero("font-size")
+    says_nothing = size in ("", "inherit") or re.search(r"(?<!r)em$|%$", size)
+    return hidden, unseen, None if says_nothing else False
 
 
 def _unescape(text: str) -> str:

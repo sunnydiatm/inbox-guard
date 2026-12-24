@@ -13,7 +13,7 @@ from email.message import Message
 from email.parser import BytesParser
 
 from inbox_guard.headers import headers, split_headers
-from inbox_guard.html_text import html_text
+from inbox_guard.html_text import QUOTE, QUOTE_END, html_text
 
 # In UTF-8 bytes. A model never makes more tokens than bytes, so a text within these
 # limits always fits in the model's window, in any language.
@@ -50,7 +50,14 @@ _WIDER = {
     "big5": "big5hkscs",
     "iso8859-9": "cp1254",
 }
-_ALSO_CALLED = {"iso-8859-8-i": "iso-8859-8", "iso-8859-8-e": "iso-8859-8"}
+_ALSO_CALLED = {
+    "iso-8859-8-i": "iso-8859-8",
+    "iso-8859-8-e": "iso-8859-8",
+    "windows-874": "cp874",
+    "x-sjis": "cp932",
+}
+# These names are often wrong. Text that fits UTF-8 is hardly ever something else.
+_DOUBTFUL = {"ascii", "iso8859-1", "cp1252"}
 # Python can decode these, but they aren't for email. Some are slow, and others turn a
 # written "\u200b" into the character itself.
 _NOT_CHARSETS = {"idna", "punycode", "unicode-escape", "raw-unicode-escape"}
@@ -59,14 +66,11 @@ _NOT_CHARSETS = {"idna", "punycode", "unicode-escape", "raw-unicode-escape"}
 def email_text(raw: bytes) -> str | None:
     """The text for the model, or None if there is too little that can be read.
 
-    No email is known that makes this fail, but Python's email parser is large. Callers
-    must expect any exception, and that its message holds text from the email.
+    Python's email parser fails on some odd emails. Callers must expect any exception,
+    and that its message holds text from the email.
     """
-    head, body = split_headers(raw)
-    found: dict[str, bytes] = {}
-    for name, value in headers(head[:MAX_HEADERS_READ]):
-        found.setdefault(name, value)
-    message = _parse(found, body)
+    found = first_headers(raw)
+    message = _parse(found, split_headers(raw)[1])
     text = "" if message is None else _clean(_read_part(message), MAX_BODY)
     if _letters(text) < MIN_LETTERS:
         return None
@@ -75,7 +79,18 @@ def email_text(raw: bytes) -> str | None:
     return f"From: {sender}\nSubject: {subject}\n\n{text}"
 
 
+def first_headers(raw: bytes) -> dict[str, bytes]:
+    """The first header of each name. Only the start of a huge header section counts."""
+    found: dict[str, bytes] = {}
+    for name, value in headers(split_headers(raw)[0][:MAX_HEADERS_READ]):
+        found.setdefault(name, value)
+    return found
+
+
 def _letters(text: str) -> int:
+    """How many letters the email has, without the marks that html_text adds."""
+    for mark in (QUOTE, QUOTE_END):
+        text = text.replace(mark.strip(), "")
     return sum(map(str.isalpha, text))
 
 
@@ -103,11 +118,10 @@ def _decode(data: bytes, charset: str | None) -> str:
         name = codecs.lookup(_ALSO_CALLED.get(charset, charset) or "ascii").name
         if name in _NOT_CHARSETS:
             name = "ascii"
-        elif name not in ("ascii", "iso8859-1"):
+        elif name not in _DOUBTFUL:
             return data.decode(_WIDER.get(name, name), "replace")
     except (LookupError, ValueError):  # an unknown charset, or one that isn't for text
         pass
-    # These names are often wrong. Text that fits UTF-8 is hardly ever something else.
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -167,7 +181,13 @@ def _parse(found: dict[str, bytes], body: bytes) -> Message | None:
 
 def _read_part(part: Message) -> str:
     """The text a mail program shows for this part and those in it."""
-    if part.get_content_disposition() == "attachment":
+    # Another email's text must not pass for the sender's own, so it is never read. A
+    # friend may forward a scam to ask whether it is real.
+    if (
+        part.get_content_disposition() == "attachment"
+        or part.get_content_maintype() == "message"
+        or part.get_content_type() == "multipart/digest"
+    ):
         return ""
     if part.is_multipart():
         texts = [_read_part(inner) for inner in part.get_payload()]
@@ -186,5 +206,8 @@ def _read_part(part: Message) -> str:
     if kind == "text/plain":
         return _decode(data, charset)
     if charset is None and (named := _META_CHARSET.search(data[:4_096])):
-        charset = named[1].decode()
+        charset = named[1].decode().lower()
+        # A page that can be searched for its charset like this isn't in one of these.
+        if re.match("utf[-_]?(16|32)", charset):
+            charset = None
     return html_text(_decode(data, charset))

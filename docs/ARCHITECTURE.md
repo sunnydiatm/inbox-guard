@@ -21,8 +21,9 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
      or `References`, are skipped.
   3. A local Ollama model. It answers with one letter, wanted or junk, and the step uses how much more likely the model found one
      than the other. Only a number above a fixed threshold filters. Anything else is no opinion, and so is a slow or unavailable
-     model, or an email with little text. The step can't keep an email either. The threshold isn't measured yet, so for now this
-     step filters nothing.
+     model, or an email with little text.
+     Replies, meaning any email with `In-Reply-To` or `References`, aren't sent to the model. The step can't keep an email either.
+     The threshold isn't measured yet, so for now this step filters nothing.
 - **Mailbox:** the only code that talks to Gmail. It can read, label, archive and undo, and has no function to delete or send.
 - **Database:** a local SQLite file of decisions, lists and undo history, kept outside the repo.
 - **Chat:** a web page served only to this computer. The model turns a request into one of a fixed set of commands, and code runs it.
@@ -32,9 +33,10 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
 These are requirements for the phases that build each part, and each needs a test.
 
 - **Hostile email:** the filter model gets no tools. It writes one letter, and only the
-  probabilities of the two letters are used. If that letter isn't also the likeliest one, there is no opinion. Reasons are fixed text. It sees From, Subject and the readable body, cut to a fixed length
-  and inside marks. Angle brackets in the email become round ones, so it can't write the end mark or a control token such as `<|eot_id|>`.
-  Without that, Ollama does read such a token in an email as a real one.
+  probabilities of the two letters are used. If that letter isn't also the likeliest one, there is no opinion. Reasons are fixed text.
+  It sees From, Subject and the readable body, cut to a fixed length and inside marks. Angle brackets in the email become round ones, so it can't write the end mark or a control token such as `<|eot_id|>`.
+  Without that, Ollama reads such a token as a real one: with `llama3.2` in Ollama 0.40.14, 20 copies of `<|eot_id|>` in a message
+  made the prompt 100 tokens shorter than 20 copies of `(|eot_id|)`, which it reads as plain text.
 - **The model stays local:** the address is fixed in the code, and nothing can change it. The app accepts one named, installed model, in the exact version that
   was measured. Otherwise it doesn't start: it has to call `require_model()` first, which says what is wrong. The same check runs before
   every email. If the model changes or stops later, emails stay in the inbox. The app then has to show that too, which isn't built yet.

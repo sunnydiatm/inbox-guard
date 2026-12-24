@@ -18,8 +18,8 @@ from math import sqrt
 from statistics import NormalDist
 from typing import Protocol
 
+from inbox_guard import local_model
 from inbox_guard.decision import Decision, Verdict
-from inbox_guard.local_model import CLEAR
 
 TARGET = 200  # at most 1 in this many good emails may be filtered
 _Z = NormalDist().inv_cdf(0.975)  # 95%, two-sided
@@ -46,6 +46,8 @@ class Count:
     filtered: int = 0
     unsure: int = 0
     errors: int = 0
+    # What came of the emails that reached the local model step, if there is one.
+    model: Counter[str] = field(default_factory=Counter)
 
     @property
     def is_sample(self) -> bool:
@@ -72,8 +74,6 @@ class Score:
         default_factory=lambda: defaultdict(Tally)
     )
     errors: Counter[str] = field(default_factory=Counter)  # by exception type
-    # What came of each email that reached the local model step, if there is one.
-    model_answers: Counter[str] = field(default_factory=Counter)
 
     @property
     def is_sample(self) -> bool:
@@ -82,7 +82,8 @@ class Score:
     @property
     def model_never_answered(self) -> bool:
         """The model step ran, but it judged nothing, so the score says nothing."""
-        return bool(self.model_answers) and not self.model_answers[CLEAR]
+        answers = self.overall.good.model + self.overall.spam.model
+        return bool(answers) and not answers[local_model.CLEAR]
 
     @property
     def exceeds_target(self) -> bool:
@@ -120,6 +121,7 @@ def score(
     result = Score(good_at_most, spam_at_most)
     for message in _sample(_counted(messages, result), limits):
         filtered = unsure = error = False
+        before = local_model.answers.copy()
         try:
             decision = filter_email(message.raw)
             # A subclass could change its answer between one look and the next.
@@ -137,6 +139,7 @@ def score(
             count.filtered += filtered
             count.unsure += unsure
             count.errors += error
+            count.model += local_model.answers - before
     return result
 
 
@@ -231,11 +234,10 @@ def report(result: Score, split: str, filter_name: str) -> str:
     if result.errors:
         names = ", ".join(f"{name} {n:,}" for name, n in sorted(result.errors.items()))
         lines += ["", f"Errors, counted as kept: {names}"]
-    if result.model_answers:
-        counts = ", ".join(
-            f"{k} {n:,}" for k, n in sorted(result.model_answers.items())
-        )
-        lines += ["", f"Emails that reached the local model step: {counts}"]
+    for name, count in (("good", overall.good), ("spam", overall.spam)):
+        if count.model:
+            counts = ", ".join(f"{k} {n:,}" for k, n in sorted(count.model.items()))
+            lines += ["", f"Local model step, {name}: {counts}"]
     return "\n".join(lines) + "\n"
 
 

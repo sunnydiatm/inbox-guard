@@ -8,7 +8,7 @@ header, so this step never keeps an email. Reasons are fixed text.
 import re
 
 from inbox_guard.decision import Decision, Verdict
-from inbox_guard.headers import decoded_text, headers
+from inbox_guard.headers import decoded_text, headers, is_reply
 
 # Characters with no width, inside a word of plain Latin letters. Joiners, soft hyphens
 # and direction marks aren't here, because some languages and emoji need them.
@@ -34,7 +34,7 @@ def check_headers(raw: bytes) -> Decision | None:
     for name, value in headers(raw):
         found.setdefault(name, value)
     # A friend may answer or forward a disguised email, to ask whether it is real.
-    if "in-reply-to" in found or "references" in found:
+    if is_reply(found):
         return None
     sender_name = found.get("from", b"").rpartition(b"<")[0]
     for value in (found.get("subject", b""), sender_name):

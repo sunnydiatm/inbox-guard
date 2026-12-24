@@ -213,10 +213,12 @@ def test_a_message_with_a_html_footer_keeps_its_own_text(order):
     assert BODY in body_of(mail(multipart(*parts), MIXED))
 
 
-def test_a_plain_message_forwarded_with_a_html_note_is_read():
+def test_a_message_forwarded_with_a_note_is_not_read_as_the_senders_own_words():
+    """Only the note is. A scam must not be shown to the model under a friend's name."""
     note = (HTML, "<p>Please read the message below, I think that it matters a lot</p>")
     inner = ("Content-Type: message/rfc822", f"From: a@example.org\n\n{BODY}")
-    assert BODY in body_of(mail(multipart(note, inner), MIXED))
+    text = body_of(mail(multipart(note, inner), MIXED))
+    assert text == "Please read the message below, I think that it matters a lot"
 
 
 # HTML
