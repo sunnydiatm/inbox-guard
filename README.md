@@ -18,8 +18,8 @@ Work in progress. The third step of the filter is not measured yet, and nothing 
   on the tuning set, and none of the 3,795 good ones. Signals that caught more could also hide wanted mail, so they were left out.
   Replies are skipped: this step has no opinion on an email with an `In-Reply-To` or `References` header.
 
-- The third step: a local model in Ollama. The code is there, but **it filters nothing yet**. Its wording is still being compared
-  and its threshold hasn't been measured. If Ollama is off when a filter is scored, the score isn't valid. Replies are skipped here too.
+- The third step: a local model in Ollama. The code is there, but **it filters nothing yet**. Its wording is chosen, but its
+  threshold hasn't been measured. If Ollama is off when a filter is scored, the score isn't valid. Replies are skipped here too.
 
 The lists are empty for now, because there is no storage or chat to fill them. The filters that can be scored are
 `keep-everything` (a baseline), `lists`, `headers`, `lists+headers`, `model` and `lists+headers+model`. The first two filter nothing

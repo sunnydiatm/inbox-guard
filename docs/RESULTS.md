@@ -146,3 +146,29 @@ true rate could still be up to 0.10%, or 0.23% among the 1,652 good emails the s
 
 The cut was chosen on the same emails, so these numbers are too good. That swapping the letters breaks it shows how much depends on the
 wording. The step itself hasn't been scored yet, and filters nothing until it is.
+
+## Local model: the wording
+
+**These aren't scores of the filter either.** Four wordings of the question were compared on a second sample of the tuning set, 120 emails from
+each source, with `llama3.2:latest` (digest `a80c4f17acd5`, 3.2B, Q4_K_M) in Ollama 0.40.14. Without the replies, which the step skips, that is 219
+good and 355 spam. The emails weren't in the first try, except for 79 of the 120 hard ham, because that source has only 121. The measure was
+fixed before any result: the share of spam caught, averaged over the three sources and over the cuts that filter 0 to 7 good emails.
+
+| Wording | Measure | Ranking (1.0 is perfect, 0.5 is guessing) | Spam caught with 0 good filtered | With 1 | With 3 |
+|---|---|---|---|---|---|
+| 1. The one from the first try: would the person want this email? | 0.313 | 0.896 | 15 | 49 | 119 |
+| 2. The same, and choose junk only with clear proof | 0.264 | 0.884 | 17 | 47 | 96 |
+| **3. Check for scams and spam: any normal email, or one that tricks or sells to a stranger** | **0.449** | **0.936** | **60** | **96** | **133** |
+| 4. Who sent this, and why? | 0.222 | 0.877 | 7 | 67 | 78 |
+
+The third was chosen, and no others were tried. The cuts were placed on the same emails, so these numbers are too good. The first wording did
+clearly worse than in the first try. In all four wordings, most of the good emails that came first over the cut were hard ham.
+
+**Replies aren't safer.** With the first wording, before replies were skipped, good replies looked like this next to other good mail. Higher
+means more like junk. Emails whose text changed in a later fix are left out.
+
+| Source | Replies: number, median, highest | Other good mail: number, median, highest |
+|---|---|---|
+| apache | 58, -1.1, 1.7 | 48, -2.0, 0.4 |
+| spamassassin-easy | 69, -1.1, 1.2 | 50, -0.8, 2.1 |
+| spamassassin-hard | 2, -1.1, -0.6 | 110, -0.2, 2.8 |

@@ -81,9 +81,9 @@ class Score:
 
     @property
     def model_never_answered(self) -> bool:
-        """The model step ran, but it judged nothing, so the score says nothing."""
-        answers = self.overall.good.model + self.overall.spam.model
-        return bool(answers) and not answers[local_model.CLEAR]
+        """The model step ran but judged no good email, so a pass would mean nothing."""
+        good, spam = self.overall.good.model, self.overall.spam.model
+        return bool(good or spam) and not good[local_model.CLEAR]
 
     @property
     def exceeds_target(self) -> bool:
@@ -238,6 +238,16 @@ def report(result: Score, split: str, filter_name: str) -> str:
         if count.model:
             counts = ", ".join(f"{k} {n:,}" for k, n in sorted(count.model.items()))
             lines += ["", f"Local model step, {name}: {counts}"]
+    if overall.good.model or overall.spam.model:
+        lines += [
+            "",
+            "| Source | Era | Good judged by the model | Good skipped "
+            "| Spam judged by the model | Spam skipped |",
+            "|---|---|---|---|---|---|",
+        ]
+        for (source, era), tally in sorted(result.groups.items()):
+            lines.append(_model_row(source, era, tally))
+        lines.append(_model_row("All", "", overall))
     return "\n".join(lines) + "\n"
 
 
@@ -258,7 +268,8 @@ def _verdict(result: Score) -> str:
         )
     if result.model_never_answered:
         verdict += (
-            ". This score isn't valid, because the model never gave a clear answer"
+            ". This score isn't valid, because the model gave no clear answer "
+            "on any good email"
         )
     return verdict
 
@@ -280,6 +291,16 @@ def _row(source: str, era: str, tally: Tally, mixes_sources: bool = False) -> st
         *(_or_dash(count, count.unsure) for count in (good, spam)),
         *(_or_dash(count, count.errors) for count in (good, spam)),
     ]
+    return f"| {' | '.join(cells)} |"
+
+
+def _model_row(source: str, era: str, tally: Tally) -> str:
+    """Skipped emails can't be filtered by the model, so they say nothing about it."""
+    cells = [source, era]
+    for count in (tally.good, tally.spam):
+        judged = count.model[local_model.CLEAR] + count.model[local_model.UNCLEAR]
+        skipped = count.model.total() - judged
+        cells += [_or_dash(count, judged), _or_dash(count, skipped)]
     return f"| {' | '.join(cells)} |"
 
 

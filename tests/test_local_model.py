@@ -377,6 +377,29 @@ def test_the_report_counts_what_the_model_did_not_judge(ollama):
     assert len(ollama.questions()) == 1
 
 
+def test_clear_answers_on_spam_alone_are_not_enough(ollama):
+    ollama.reply = WANTED
+    messages = [
+        datasets.Message("1", REPLY, "good", "friends", "recent"),
+        datasets.Message("2", RAW, "spam", "traps", "old"),
+    ]
+    result = score(messages, FILTERS["model"])
+    assert result.overall.spam.model == {local_model.CLEAR: 1}
+    assert not result.meets_target
+    text = report(result, "tuning", "model")
+    assert "**no result**" in text
+    assert "| friends | recent | 0 | 1 | - | - |" in text
+    assert "| traps | old | - | - | 1 | 0 |" in text
+    assert "| All |  | 0 | 1 | 1 | 0 |" in text
+
+
+def test_a_filter_without_a_model_reports_no_model():
+    messages = [datasets.Message("1", RAW, "good", "friends", "recent")]
+    result = score(messages, FILTERS["lists+headers"])
+    assert result.meets_target
+    assert "model" not in report(result, "tuning", "lists+headers")
+
+
 @pytest.mark.parametrize("name", ["In-Reply-To", "REFERENCES"])
 def test_a_reply_is_not_sent_to_the_model(ollama, name):
     raw = f"{name}: <1@example.com>\n".encode() + RAW
@@ -390,7 +413,7 @@ def test_a_run_without_one_clear_answer_is_not_valid(ollama, raw):
     result, text = scored(raw)
     assert not result.errors
     assert not result.meets_target
-    assert "**no result**. This score isn't valid, because the model never" in text
+    assert "**no result**. This score isn't valid, because the model gave no" in text
 
 
 def message(number, label):
