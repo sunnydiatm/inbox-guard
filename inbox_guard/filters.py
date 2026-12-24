@@ -37,7 +37,12 @@ def first_sure(*steps: Step) -> Callable[[bytes], Decision]:
                 return decision
         return Decision(Verdict.UNSURE, "no step was sure")
 
+    filter_email.steps = steps
     return filter_email
+
+
+def uses_model(filter_email: Callable[[bytes], Decision]) -> bool:
+    return check_model in getattr(filter_email, "steps", ())
 
 
 # Empty, because public email has no owner whose lists could be used.

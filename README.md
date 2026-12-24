@@ -49,6 +49,7 @@ The code accepts only the exact version that is being measured. If Ollama ever o
 | `uv run ruff check && uv run ruff format --check` | Checks the code |
 | `uv run python scripts/get_datasets.py` | Downloads the datasets (about 150 MB) and prints counts |
 | `uv run python scripts/score.py keep-everything` | Scores the named filter on the tuning set. `--help` lists the filters and options |
+| `caffeinate -i uv run python scripts/score_final.py <filter> --use-the-only-try` | Scores the finished filter on the final test set. **This works once, ever.** If it is interrupted, the same command resumes it. `caffeinate` keeps a Mac awake |
 | `uv run python scripts/try_hostile_emails.py` | Sends made-up hostile emails to the real model and shows how far they move its confidence. Needs Ollama |
 
 The download needs `bsdtar`. macOS includes it. On Ubuntu, install the `libarchive-tools` package. The datasets are real
