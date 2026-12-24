@@ -108,8 +108,12 @@ def require_model() -> None:
 
 def ollama_version() -> str:
     """The version of Ollama, or "unknown" if it doesn't say. Raises if it is off."""
-    version = _request("GET", "/api/version").get("version")
-    known = isinstance(version, str) and re.fullmatch(r"[\w.+-]{1,50}", version)
+    return safe_version(_request("GET", "/api/version").get("version"))
+
+
+def safe_version(version: object) -> str:
+    """The version, unless it is odd enough to be some other text."""
+    known = isinstance(version, str) and re.fullmatch(r"[A-Za-z0-9_.+-]{1,50}", version)
     return version if known else "unknown"
 
 

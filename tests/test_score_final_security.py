@@ -102,6 +102,7 @@ def test_an_odd_version_of_ollama_stays_out_of_the_files(setup, monkeypatch):
             assert setup.run() == 0  # run() looks for SECRET on the screen
             assert json.loads(setup.record.read_text())["ollama"] == "unknown"
             assert b"SECRET" not in b"".join(setup.files())
+            setup.forget()  # a finished run no longer asks for the version
         ollama.raw_reply = b"SECRET"
         assert setup.refused("Ollama's reply can't be read")
     finally:

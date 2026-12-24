@@ -104,6 +104,7 @@ class FakeOllama:
         self.asked = []
         self.fail_after = None  # the number of questions that go well first
         self.fail_mode = "error"
+        self.failed = False  # whether an email has met that failure
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -125,7 +126,12 @@ class FakeOllama:
                 question = json.loads(body)["messages"][1]["content"]
                 made_up = script.MADE_UP_EMAIL in question  # not one of the emails
                 mode = fake.mode
-                if fake.fail_after is not None and len(fake.asked) >= fake.fail_after:
+                # An outage starts with an email. The made-up one fails after that.
+                late = (
+                    fake.fail_after is not None and len(fake.asked) >= fake.fail_after
+                )
+                fake.failed = late and (fake.failed or not made_up)
+                if fake.failed:
                     mode = fake.fail_mode
                 if mode == "slow":
                     time.sleep(0.6)
@@ -793,23 +799,28 @@ def test_two_programs_resuming_together_score_once(program):
 
 
 def test_a_run_that_checked_the_record_too_early_leaves_the_other_one_alone(
-    final, ollama, monkeypatch
+    final, monkeypatch
 ):
-    """The second run looks for a record, then the first one starts and is stopped at
-    its second email, and then the second run goes on."""
-    real = script.Progress
+    """The second run looks for a record and finds none. Then the first one tries to
+    start, but it can't, as the second one had the lock before it looked."""
+    real, codes = script.identify_run, []
 
-    def first_run_gets_in_between(folder):
-        monkeypatch.setattr(script, "Progress", real)
-        ollama.fail_after = 1  # with 0, it would be refused before the start
-        assert final.main("model") == 1
-        ollama.fail_after = None
-        return real(folder)
+    def first_run_gets_in_between(*arguments):
+        found = real(*arguments)
+        monkeypatch.setattr(script, "identify_run", real)
+        codes.append(final.main("model"))
+        assert final.loads == 0
+        assert not final.record.exists()
+        return found
 
-    monkeypatch.setattr(script, "Progress", first_run_gets_in_between)
-    assert final.run(name="headers") == 1
-    assert json.loads(final.record.read_text())["filter"] == "model"
-    assert final.run(name="model") == 0, final.err
+    monkeypatch.setattr(script, "identify_run", first_run_gets_in_between)
+    assert final.run(name="headers") == 0, final.err
+    assert codes == [1]
+    assert json.loads(final.record.read_text())["filter"] == "headers"
+    header = json.loads(final.progress.read_text().splitlines()[0])
+    assert header["filter"] == "headers"
+    assert final.run(name="model") == 1
+    assert "already used" in final.err
 
 
 # 6. Nothing from an email gets out

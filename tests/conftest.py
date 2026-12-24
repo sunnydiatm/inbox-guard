@@ -1,6 +1,7 @@
 import pytest
 
 from inbox_guard import datasets, local_model
+from scripts import score_final
 
 REAL_FILES = {file.name for file in datasets.FILES}
 
@@ -9,6 +10,7 @@ REAL_FILES = {file.name for file in datasets.FILES}
 def no_real_model(monkeypatch):
     """Tests never reach a real Ollama. Nothing listens on this port."""
     monkeypatch.setattr(local_model, "PORT", 1)
+    monkeypatch.setattr(score_final, "HEALTH_WAIT_SECONDS", 0)
 
 
 @pytest.fixture(autouse=True)
