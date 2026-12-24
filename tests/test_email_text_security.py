@@ -154,3 +154,68 @@ def test_a_header_cannot_hold_a_token_or_a_line_break(field, word):
     text = email_text(f"{field}: {word}\n\n{FRIEND}".encode())
     assert not set("<>") & set(text)
     assert text.count("\n") == 3
+
+
+# Round 2
+
+
+@pytest.mark.parametrize("disposition", ["", "Content-Disposition: inline\n"])
+def test_an_attached_message_is_not_read_without_the_word_attachment(disposition):
+    """Some mail programs attach a message like this. The scam is then nearly all that
+    the model sees of the friend's email."""
+    text = email_text(
+        parts(
+            "Content-Type: text/plain\n\nAna, is this one real? Bob",
+            f"Content-Type: message/rfc822\n{disposition}\nSubject: Prize\n\n{PRIZE}",
+        )
+    )
+    assert PRIZE not in (text or "")
+
+
+def test_quote_marks_are_not_counted_as_letters_of_the_email():
+    """They are the code's own words, and 3 pairs are enough to get past the minimum."""
+    quotes = "<blockquote><img src=x></blockquote>" * 3
+    assert email_text(mail(f"Yes, fine.{quotes}")) is None
+
+
+def test_quote_marks_do_not_make_an_empty_form_replace_the_letter():
+    quotes = "<blockquote><img src=x></blockquote>" * 3
+    raw = parts(
+        f"Content-Type: text/plain\n\n{FRIEND}", f"Content-Type: text/html\n\n{quotes}"
+    ).replace(b"multipart/mixed", b"multipart/alternative")
+    assert FRIEND in email_text(raw)
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        f'<td style="font-size:0"><p style="FONT-SIZE : 12PX !important">{FRIEND}</p>',
+        f"<!--[if !mso]><!-- --><p>{FRIEND}</p><!--<![endif]-->",
+        f"<table><tr><td><div hidden>x</td><td>{FRIEND}</table>",
+        f"<ul><li hidden>x<li>{FRIEND}</ul>",
+        f'<div style="max-height:0">{FRIEND}</div>',
+        f"<a title=don't>{FRIEND}</a>",
+    ],
+)
+def test_other_text_that_is_shown_is_read(shown):
+    assert FRIEND in email_text(mail(shown))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<div>" * 200_000,
+        "<p><span>" * 110_000,
+        "<b>" * 140_000 + "</b>" * 140_000,
+        "<a " + "=" * 900_000 + ">",
+        ("<p style" + " " * 1_900 + ">") * 500,
+        '<a b="' * 160_000,
+        "&#" + "0" * 900_000,
+        "<meta charset " * 70_000,
+    ],
+    ids=["open", "pairs", "closed", "equals", "blanks", "quotes", "zeros", "meta"],
+)
+def test_the_page_reader_stays_quick(body):
+    start = time.monotonic()
+    email_text(mail(body, "text/html"))
+    assert time.monotonic() - start < 5

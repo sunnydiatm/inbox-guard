@@ -8,9 +8,16 @@ import traceback
 
 import pytest
 
-from inbox_guard import local_model
+from inbox_guard import datasets, local_model
 from inbox_guard.decision import Decision, Verdict
-from inbox_guard.local_model import ModelError, check_model, check_model_or_keep
+from inbox_guard.filters import FILTERS
+from inbox_guard.local_model import (
+    ModelError,
+    UnreadableEmail,
+    check_model,
+    check_model_or_keep,
+)
+from inbox_guard.scoring import report, score
 
 SECRET = "SECRET words that must never show up in any error, says Bob to Ana"
 RAW = f"From: SECRET <s@example.com>\nSubject: SECRET\n\n{SECRET}".encode()
@@ -175,3 +182,35 @@ def test_an_email_that_gives_orders_can_change_only_its_own_label(serve, attack)
     assert check_model_or_keep(raw) == Decision(Verdict.FILTER, reason)
     serve(answer(-30.0, -0.001))
     assert check_model_or_keep(raw) is None
+
+
+# Python's parser fails on the null byte in this charset
+UNREADABLE = RAW.replace(
+    b"\n\n", b"\nContent-Type: text/plain; charset*=SECRET\0'a'b\n\n", 1
+)
+
+
+def test_an_email_that_breaks_the_parser_stays_and_quotes_nothing():
+    assert check_model_or_keep(UNREADABLE) is None
+    with pytest.raises(UnreadableEmail) as caught:
+        check_model(UNREADABLE)
+    error = caught.value
+    assert error.__context__ is error.__cause__ is None
+    assert "SECRET" not in "".join(traceback.format_exception(error))
+
+
+@pytest.mark.parametrize("name", ["model", "lists+headers+model"])
+def test_the_report_quotes_nothing_from_an_email(serve, monkeypatch, name):
+    monkeypatch.setattr(local_model, "answers", local_model.Counter())
+    serve(answer(-0.001, -30.0))
+    messages = [
+        datasets.Message("SECRET-1", RAW, "good", "source", "recent"),
+        datasets.Message("SECRET-2", UNREADABLE, "good", "source", "recent"),
+    ]
+    result = score(messages, FILTERS[name])
+    result.model_answers = local_model.answers.copy()
+    text = report(result, "made up", name)
+    assert "SECRET" not in text
+    assert "UnreadableEmail 1" in text
+    assert "clear answer 1" in text
+    assert not result.meets_target
