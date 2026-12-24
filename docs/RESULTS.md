@@ -15,7 +15,8 @@ catches nothing, so a real filter has to pass and also catch spam.
 
 The line with the target therefore also shows the spam caught and the share of emails the filter was unsure about.
 
-Each entry is the unchanged output of `uv run python scripts/score.py <filter name>`, with any options it was given. A limit on spam
+Each entry is the unchanged output of `uv run python scripts/score.py <filter name>`, with any options it was given. Only the final
+entry, for the final test set, comes from `scripts/score_final.py`, which can score that set once. A limit on spam
 shows in the entry as a sample. The datasets folder doesn't, and can't change a score, because every file is checked.
 
 ## Filter: keep-everything
@@ -220,7 +221,7 @@ Both entries used `llama3.2:latest`, digest `a80c4f17acd55265feec403c7aef86be0c2
 **It catches much less of the recent spam:** 12% of `nazario` and 13% of `untroubled`, against 44% of the spam from 2002. The lists and header signals
 add one spam email to that, in `nazario`.
 
-**A fairer estimate is that it catches 14 to 28% of the spam**, averaged over the three sources. For this, the good mail and up to 900 spam emails
+**A fairer estimate is that it catches 14 to 28% of the spam**, averaged over the three sources. **For the two recent sources alone it is 5 to 18%.** For this, the good mail and up to 900 spam emails
 from each source were divided in two halves, with emails that share a subject or body on the same side. The threshold was chosen on one half
 by the [rule](DECISIONS.md) and measured on the other. The shares are of the emails that the model judged. The wording had still seen both halves.
 

@@ -146,7 +146,11 @@ def score(
 def safe_type_name(error: BaseException) -> str:
     """The error's type, unless the name is odd enough to have been made from text."""
     name = type(error).__name__
-    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,49}", name) else "other"
+    return name if is_safe_name(name) else "other"
+
+
+def is_safe_name(name: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,49}", name))
 
 
 def _counted(messages: Iterable[Message], result: Score) -> Iterator[Message]:

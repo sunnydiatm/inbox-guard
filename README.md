@@ -17,10 +17,11 @@ Work in progress. The filter has its three steps, and nothing here connects to a
   inside words or with Cyrillic or Greek letters posing as Latin ones. **It catches very little:** 17 of 20,511 spam emails
   on the tuning set, and none of the 3,795 good ones. Signals that caught more could also hide wanted mail, so they were left out.
   Replies are skipped: this step has no opinion on an email with an `In-Reply-To` or `References` header.
-- The third step: a local model in Ollama. It filters an email if the model is very sure that it is junk. On the tuning set it
+- The third step: a local model in Ollama. It filters an email if the model finds junk at least about 4.5 times as likely as wanted. On the tuning set it
   filtered 3 of 3,795 good emails and caught about 1 in 8 recent spam emails, and 44% of the spam from 2002. **Read the limits before relying on it:**
   it skips replies, so it judged only 1,642 of those good emails, and the set has no recent newsletters, receipts or personal mail
-  ([Results](docs/RESULTS.md#what-the-model-scores-mean)). Hostile text in an email can talk it out of filtering. If Ollama is off when
+  ([Results](docs/RESULTS.md#what-the-model-scores-mean)). Hostile text in an email can talk it out of filtering, and in a few tries
+  it got a wanted email filtered. If Ollama is off when
   a filter is scored, the score isn't valid.
 
 The lists are empty for now, because there is no storage or chat to fill them. The filters that can be scored are
@@ -51,7 +52,14 @@ The code accepts only the exact version that was measured. If Ollama ever offers
 | `uv run ruff check && uv run ruff format --check` | Checks the code |
 | `uv run python scripts/get_datasets.py` | Downloads the datasets (about 150 MB) and prints counts |
 | `uv run python scripts/score.py keep-everything` | Scores the named filter on the tuning set. `--help` lists the filters and options |
+| `caffeinate -i uv run python scripts/score_final.py <filter> --use-the-only-try` | Scores the finished filter on the final test set. **This works once, ever.** See below |
 | `uv run python scripts/try_hostile_emails.py` | Sends made-up hostile emails to the real model and shows how far they move its confidence. Needs Ollama |
+
+**The final run.** Start it from a commit with no uncommitted changes. As soon as it says that the only try has started, commit
+`final-score.json`, alone. Change nothing else in the repo, and don't update Ollama or Python, until the report is there. If the run
+is interrupted, give the same command again, with the same datasets folder, and it goes on where it stopped. `caffeinate` keeps a
+Mac awake. The finished report is also kept in the datasets folder, as `final-score-report.json`, but copy it into
+`docs/RESULTS.md` right away.
 
 The download needs `bsdtar`. macOS includes it. On Ubuntu, install the `libarchive-tools` package. The datasets are real
 people's email: they stay in `datasets/`, which Git ignores. Read [Datasets](docs/DATASETS.md) before downloading them.

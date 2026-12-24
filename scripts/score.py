@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import date
 from pathlib import Path
 from typing import NoReturn
@@ -40,7 +40,10 @@ class Screen:
         os.write(self._out, f"{text}\n".encode())
 
     def tell(self, text: str) -> None:
-        os.write(self._err, f"{text}\n".encode())
+        # The terminal may be gone. Raised while scoring, that would look like an error
+        # of the filter on that email.
+        with suppress(OSError):
+            os.write(self._err, f"{text}\n".encode())
 
 
 @contextmanager
@@ -112,9 +115,24 @@ def _positive(text: str) -> int:
     return number
 
 
-def run(options: argparse.Namespace, screen: Screen) -> int:
-    """Score and report. However it ends, only a fixed line says why."""
+def with_fixed_errors(work: Callable[[], int], screen: Screen) -> int:
+    """Do the work. However it ends, only a fixed line says why."""
     try:
+        return work()
+    except KeyboardInterrupt:
+        screen.tell("Stopped by Ctrl-C")
+        return 130
+    except datasets.DatasetError as error:
+        screen.tell(f"Failed: {error}")
+    except BaseException as error:  # its text, or one it came from, may quote an email
+        screen.tell(f"Failed: {safe_type_name(error)}")
+    return 1
+
+
+def run(options: argparse.Namespace, screen: Screen) -> int:
+    """Score and report."""
+
+    def work() -> int:
         if options.filter not in FILTERS:
             screen.tell(f"Failed: unknown filter. Use one of: {', '.join(FILTERS)}")
             return 1
@@ -128,18 +146,13 @@ def run(options: argparse.Namespace, screen: Screen) -> int:
         screen.show(report(result, datasets.TUNING, options.filter))
         screen.show(code)
         return 0
-    except KeyboardInterrupt:
-        screen.tell("Stopped by Ctrl-C")
-        return 130
-    except datasets.DatasetError as error:
-        screen.tell(f"Failed: {error}")
-    except BaseException as error:  # its text, or one it came from, may quote an email
-        screen.tell(f"Failed: {safe_type_name(error)}")
-    return 1
+
+    return with_fixed_errors(work, screen)
 
 
-def read_options(arguments: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Score a filter on the tuning set.")
+def scoring_parser(description: str) -> argparse.ArgumentParser:
+    """The options that both scoring scripts have."""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("filter", help=f"one of: {', '.join(FILTERS)}")
     parser.add_argument(
         "--spam-at-most",
@@ -154,6 +167,11 @@ def read_options(arguments: list[str] | None = None) -> argparse.Namespace:
         metavar="DIR",
         help="the folder that holds the downloaded datasets",
     )
+    return parser
+
+
+def read_options(arguments: list[str] | None = None) -> argparse.Namespace:
+    parser = scoring_parser("Score a filter on the tuning set.")
     return parser.parse_args(arguments)
 
 
@@ -163,13 +181,14 @@ def main(arguments: list[str] | None = None) -> int:
         return run(options, screen)
 
 
-def run_as_program() -> NoReturn:
+def run_as_program(
+    options: argparse.Namespace, run: Callable[[argparse.Namespace, Screen], int]
+) -> NoReturn:
     """Like main, but the process ends while it is still silenced.
 
     So nothing the filter left behind can print on the way out, and neither can a
     traceback, which could quote an email.
     """
-    options = read_options()
     with silence() as screen:
         code = 1
 
@@ -188,4 +207,4 @@ def run_as_program() -> NoReturn:
 
 
 if __name__ == "__main__":
-    run_as_program()
+    run_as_program(read_options(), run)
