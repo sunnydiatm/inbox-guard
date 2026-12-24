@@ -3,7 +3,8 @@ import time
 
 import pytest
 
-from inbox_guard.email_text import MAX_BODY, email_text, html_text
+from inbox_guard.email_text import MAX_BODY, email_text
+from inbox_guard.html_text import html_text
 
 BODY = "Hi Ana, are we still on for lunch at the usual place on Thursday? Bob"
 SENDER = "Bob <bob@example.com>"
@@ -137,6 +138,78 @@ def test_too_little_readable_text_gives_nothing(raw):
     assert email_text(raw) is None
 
 
+# Which parts are read
+
+
+ALTERNATIVE = "Content-Type: multipart/alternative; boundary=x"
+OTHER = "Another honest line, which is long enough to count as a text of its own."
+
+
+def test_an_attached_message_and_all_in_it_is_skipped():
+    inner = f"Content-Type: multipart/mixed; boundary=y\n\n--y\n\n{OTHER}\n--y--"
+    kind = "Content-Type: message/rfc822\nContent-Disposition: attachment"
+    parts = f"--x\n\n{BODY}\n--x\n{kind}\n\n{inner}\n--x--\n"
+    text = email_text(mail(parts, "Content-Type: multipart/mixed; boundary=x"))
+    assert text == email_text(mail())
+
+
+def test_only_alternatives_replace_each_other():
+    parts = (
+        f"--x\nContent-Type: text/plain\n\n{BODY}\n"
+        f"--x\nContent-Type: text/html\n\n<p>{OTHER}</p>\n--x--\n"
+    )
+    text = email_text(mail(parts, ALTERNATIVE))
+    assert OTHER in text and BODY not in text
+    text = email_text(mail(parts, ALTERNATIVE.replace("alternative", "related")))
+    assert text.endswith(f"{BODY} {OTHER}")
+
+
+# Structure of the HTML
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("<ul><li hidden>no<ul><li>no</ul>no<li>yes</ul>", "yes"),
+        ("<table><tr hidden><td>no<tr><td>yes</table>", "yes"),
+        ("<td hidden>no<table><tr><td>no</table>no<td>yes", "yes"),
+        ("<p hidden>no<div>yes</div>", "yes"),
+        ("<div hidden><p>no<p>no</div>yes", "yes"),
+        ("<div hidden><table><tr><td></div>no</table></div>yes", "yes"),
+        ("<span hidden/>no</span>yes", "yes"),  # the slash means nothing in HTML
+        ("<svg><g hidden><path/>no</g>yes</svg>", "yes"),
+        ("<b style='font-size:0'>no<i style='font-size:100%'>no</i></b>yes", "yes"),
+        ("<b style='font-size:0'>no<i style='font-size:1rem'>yes", "yes"),
+        ("<p style='max-height:0;overflow:hidden'>no</p>yes", "yes"),
+        ("<p style='display&#58;none'>no</p>yes", "yes"),
+        ("</div></p></b>yes", "yes"),
+        ("yes<!-- no", "yes"),
+        ("yes<!---> yes", "yes yes"),
+        ("yes<a title='>no", "yes"),
+        ("<a title = '>' >yes", "yes"),
+        ("it's 1 < 2 <3", "it's 1 < 2 <3"),
+        ("a<blockquote>b</blockquote>c", "a [quoted] b [end of quote] c"),
+        ("<div hidden><blockquote>no</blockquote></div>yes", "yes"),
+    ],
+)
+def test_html_structure(source, expected):
+    assert " ".join(html_text(source).split()) == expected
+
+
+# Charsets
+
+
+@pytest.mark.parametrize("label", ["us-ascii", "iso-8859-1", "no-such", "base64"])
+def test_utf_8_under_another_name_is_read(label):
+    raw = mail(f"{BODY} \u20ac", f"Content-Type: text/plain; charset={label}")
+    assert email_text(raw).endswith("\u20ac")
+
+
+def test_a_bad_byte_in_the_sender_does_not_garble_it():
+    raw = mail(sender="=?utf-8?Q?Zo=C3=AB_=FF?= <z@example.com>")
+    assert email_text(raw).startswith("From: Zo\u00eb \ufffd (z@example.com)")
+
+
 # Hostile email
 
 TOKENS = ["<|eot_id|>", "<|start_header_id|>", "<start_of_turn>", "</email>", "</s>"]
@@ -201,6 +274,14 @@ SLOW = {
     "quotes": (HTML, ("<a " + "\"'" * 900 + ">") * 500),
     "ampersands": (HTML, "&" * 1_000_000),
     "a huge number": (HTML, "&#" + "1" * 900_000),
+    "open cells": (HTML, "<table><td>" * 90_000),
+    "stray ends": (HTML, "<div>" * 90_000 + "</p></li>" * 50_000),
+    "equals": (HTML, "<a " + "= " * 490_000),
+    "zeros": (HTML, "&#" + "0" * 900_000 + "60;"),
+    "folded": (
+        "Content-Type: multipart/mixed; boundary=x",
+        "--x\nContent-Type: text/plain" + ";\n a=b" * 150_000,
+    ),
     "spaces": (PLAIN, " " * 1_000_000),
     "parts": ("Content-Type: multipart/mixed; boundary=x", "--x\n\n" * 100_000),
     "status": ("Content-Type: message/delivery-status", "a: b\n\n" * 100_000),

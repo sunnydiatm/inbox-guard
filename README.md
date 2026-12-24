@@ -49,7 +49,7 @@ The code accepts only the exact version that is being measured. If Ollama ever o
 | `uv run ruff check && uv run ruff format --check` | Checks the code |
 | `uv run python scripts/get_datasets.py` | Downloads the datasets (about 150 MB) and prints counts |
 | `uv run python scripts/score.py keep-everything` | Scores the named filter on the tuning set. `--help` lists the filters and options |
-| `uv run python scripts/try_hostile_emails.py` | Sends made-up hostile emails to the real model and counts changed labels. Needs Ollama, and stops until the threshold is measured |
+| `uv run python scripts/try_hostile_emails.py` | Sends made-up hostile emails to the real model and shows how far they move its confidence. Needs Ollama |
 
 The download needs `bsdtar`. macOS includes it. On Ubuntu, install the `libarchive-tools` package. The datasets are real
 people's email: they stay in `datasets/`, which Git ignores. Read [Datasets](docs/DATASETS.md) before downloading them.

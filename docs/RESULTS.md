@@ -131,3 +131,18 @@ Tried and rejected, mostly because honest mail in a real inbox does the same ([D
 The signals were chosen on this same set, so these scores are somewhat optimistic. The look-alike rule was
 narrowed after a first run that caught 18, because it would have filtered honest Russian mail. No good email was hit, but with 3,795 good emails the
 true rate could still be up to 0.10%, or 0.23% among the 1,652 good emails the step looked at, and the set has no recent personal mail.
+
+## Local model: a first try
+
+**These aren't scores of a filter in this repo.** They come from a quick trial on a small sample of the tuning set, 80 emails from each source
+(240 good and 240 spam), run by a throwaway script and not by `scripts/score.py`. They only served to choose what to build.
+
+| Model | Question | Result |
+|---|---|---|
+| `gemma4:e2b` | Label the email keep, filter or unsure | It hid 4 to 84% of the good mail, depending on the source |
+| `gemma4:e2b` | Answer with one letter, used as a confidence | At best 42 of 240 spam caught with no good email filtered |
+| `llama3.2` | One letter, with A for wanted and B for junk | 79 of 240 spam caught with no good email filtered, and 124 with 4 good ones filtered |
+| `llama3.2` | The same with the letters swapped | Useless: it ranked good mail as worse than spam |
+
+The cut was chosen on the same emails, so these numbers are too good. That swapping the letters breaks it shows how much depends on the
+wording. The step itself hasn't been scored yet, and filters nothing until it is.

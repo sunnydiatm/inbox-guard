@@ -32,7 +32,7 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
 These are requirements for the phases that build each part, and each needs a test.
 
 - **Hostile email:** the filter model gets no tools. It writes one letter, and only the
-  probabilities of the two letters are used. Reasons are fixed text. It sees From, Subject and the readable body, cut to a fixed length
+  probabilities of the two letters are used. If that letter isn't also the likeliest one, there is no opinion. Reasons are fixed text. It sees From, Subject and the readable body, cut to a fixed length
   and inside marks. Angle brackets in the email become round ones, so it can't write the end mark or a control token such as `<|eot_id|>`.
   Without that, Ollama does read such a token in an email as a real one.
 - **The model stays local:** the address is fixed in the code, and nothing can change it. The app accepts one named, installed model, in the exact version that

@@ -4,16 +4,18 @@ The model answers with one letter, A for wanted or B for junk. What counts is ho
 more likely it found one than the other. It gets no tools, and its reply is only ever
 used as that number. Errors and reasons are fixed text and never hold any of an email.
 
-There are two forms of the step. `check_model` raises if the model can't be used, for
-scoring, where hiding an outage would let a run pass that measured nothing.
-`check_model_or_keep` is for the app, where the email then stays in the inbox. The app
-also has to call `require_model` when it starts, so that the user hears of a problem.
+There are two forms of the step. `check_model` raises if the model can't be used or the
+email can't be read, for scoring, where hiding that would let a run pass that measured
+nothing. `check_model_or_keep` is for the app, where the email then stays in the inbox.
+The app also has to call `require_model` when it starts, so that the user hears of a
+problem.
 """
 
 import http.client
 import json
 import socket
 import threading
+from collections import Counter
 from contextlib import suppress
 
 from inbox_guard.decision import Decision, Verdict
@@ -23,7 +25,9 @@ from inbox_guard.email_text import email_text
 # variable. http.client uses no proxy and follows no redirect.
 HOST = "127.0.0.1"
 PORT = 11434
-TIMEOUT_SECONDS = 60  # for a whole request. The first one also loads the model
+# For each request, counted from when it has connected. Connecting has the same limit of
+# its own. The first question also loads the model.
+TIMEOUT_SECONDS = 60
 MAX_REPLY_BYTES = 1_000_000
 
 # The threshold only holds for these exact weights, so another version is refused.
@@ -48,6 +52,17 @@ REASON = "the local model is very sure that it is unwanted"
 
 class ModelError(Exception):
     """The model can't be used: it is off, missing, slow, or its reply is broken."""
+
+
+class UnreadableEmail(Exception):
+    """Reading the email failed in an unexpected way. It isn't about too little text."""
+
+
+# What came of each email since the program started, for scoring. Numbers only.
+NOT_SENT = "too little text to send"
+UNCLEAR = "unclear answer"
+CLEAR = "clear answer"
+answers: Counter[str] = Counter()
 
 
 def require_model() -> None:
@@ -97,6 +112,9 @@ def _question(text: str) -> dict:
 
 
 def _request(method: str, path: str, body: dict | None = None) -> dict:
+    # Errors are raised after the "except" blocks. Within one, Python would attach the
+    # original error, which can hold the reply.
+    problem = reply = None
     connection = http.client.HTTPConnection(HOST, PORT, timeout=TIMEOUT_SECONDS)
     # The connection's own timeout starts again with every byte. This one doesn't.
     deadline = None
@@ -119,15 +137,19 @@ def _request(method: str, path: str, body: dict | None = None) -> dict:
             raise ModelError("Ollama's reply is too long")
         reply = json.loads(data)
     except (OSError, http.client.HTTPException):
-        raise ModelError("Ollama can't be reached, or took too long") from None
+        problem = "Ollama can't be reached, or took too long"
     except (ValueError, RecursionError):
-        raise ModelError("Ollama's reply can't be read") from None
+        problem = "Ollama's reply can't be read"
+    except RuntimeError:  # there is no room for another thread
+        problem = "the time limit for Ollama can't be set"
     finally:
         if deadline:
             deadline.cancel()
         connection.close()
-    if not isinstance(reply, dict):
-        raise ModelError("Ollama's reply can't be read")
+    if not problem and not isinstance(reply, dict):
+        problem = "Ollama's reply can't be read"
+    if problem:
+        raise ModelError(problem)
     return reply
 
 
@@ -141,15 +163,15 @@ def _cut(sock: socket.socket) -> None:
 
 
 def _read_answer(reply: dict) -> float | None:
-    try:
+    answer, found = None, {}
+    with suppress(KeyError, IndexError, TypeError):
         first = reply["logprobs"][0]
         answer = first["token"]
         found = {item["token"]: item["logprob"] for item in first["top_logprobs"]}
-    except (KeyError, IndexError, TypeError):
-        raise ModelError("Ollama's reply has no probabilities") from None
     if not found or not all(_is_logprob(value) for value in found.values()):
         raise ModelError("Ollama's reply has no probabilities")
-    if answer not in (WANTED, JUNK) or answer not in found:
+    # The answer has to be the likeliest token as well. Anything else is odd.
+    if answer not in (WANTED, JUNK) or found.get(answer) != max(found.values()):
         return None
     # A letter that isn't listed is less likely than all that are. Using the lowest
     # number for it makes the model look less sure than it was, never more.
@@ -165,20 +187,29 @@ def _is_logprob(value: object) -> bool:
 def check_model(raw: bytes) -> Decision | None:
     """FILTER if the model is very sure that the email is junk, otherwise None.
 
-    Raises ModelError if the model can't be used.
+    Raises ModelError if the model can't be used, and UnreadableEmail if reading the
+    email fails.
     """
-    text = email_text(raw)
+    text, failed = None, False
+    try:
+        text = email_text(raw)
+    except Exception:  # its message can hold text from the email, so it isn't passed on
+        failed = True
+    if failed:
+        raise UnreadableEmail("the email can't be read")
     if text is None:
+        answers[NOT_SENT] += 1
         return None
     sure = confidence(text)
+    answers[UNCLEAR if sure is None else CLEAR] += 1
     if sure is None or sure <= THRESHOLD:
         return None
     return Decision(Verdict.FILTER, REASON)
 
 
 def check_model_or_keep(raw: bytes) -> Decision | None:
-    """The same step for the app: no opinion if the model can't be used."""
+    """The same step for the app, which has no opinion where the other one raises."""
     try:
         return check_model(raw)
-    except ModelError:
+    except (ModelError, UnreadableEmail):
         return None

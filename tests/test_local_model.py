@@ -11,11 +11,12 @@ from inbox_guard.decision import Decision, Verdict
 from inbox_guard.filters import FILTERS
 from inbox_guard.local_model import (
     ModelError,
+    UnreadableEmail,
     check_model,
     check_model_or_keep,
     require_model,
 )
-from inbox_guard.scoring import score
+from inbox_guard.scoring import report, score
 
 SECRET = "SECRET words that must never show up in any reason or error, Bob"
 RAW = f"From: SECRET <s@example.com>\nSubject: SECRET\n\n{SECRET}".encode()
@@ -106,7 +107,7 @@ def assert_unusable(raw=RAW):
     with pytest.raises(ModelError) as caught:
         check_model(raw)
     assert "SECRET" not in repr(caught.value)
-    assert caught.value.__cause__ is None
+    assert caught.value.__cause__ is caught.value.__context__ is None
     assert check_model_or_keep(raw) is None
 
 
@@ -137,6 +138,12 @@ def test_the_threshold_itself_is_not_enough(ollama, monkeypatch):
 @pytest.mark.parametrize("token", ["", "b", " B", "BB", "I", "filter", None, 7])
 def test_another_answer_than_the_two_letters_is_no_opinion(ollama, token):
     ollama.reply = answer(token, B=-0.0001, A=-30.0)
+    assert check_model(RAW) is None
+
+
+@pytest.mark.parametrize("other", ["A", "I"])
+def test_a_letter_that_is_not_the_likeliest_token_is_no_opinion(ollama, other):
+    ollama.reply = answer("B", **{"A": -30.0, "B": -5.0, other: -0.1})
     assert check_model(RAW) is None
 
 
@@ -320,7 +327,63 @@ def test_a_server_that_never_answers_is_cut_off(monkeypatch):
         assert_unusable()
 
 
+def test_no_room_for_another_thread(ollama, monkeypatch):
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Timer, "start", start)
+    assert_unusable()
+
+
+# An email that can't be read
+
+
+def test_a_crash_while_reading_raises_when_scoring_and_quotes_nothing(monkeypatch):
+    def crash(raw):
+        raise ValueError(SECRET)
+
+    monkeypatch.setattr(local_model, "email_text", crash)
+    with pytest.raises(UnreadableEmail) as caught:
+        check_model(RAW)
+    assert "SECRET" not in repr(caught.value)
+    assert caught.value.__cause__ is caught.value.__context__ is None
+    assert check_model_or_keep(RAW) is None
+    result = score([message(1, "good")], FILTERS["model"])
+    assert result.errors == {"UnreadableEmail": 1}
+
+
 # Scoring against the app
+
+
+def scored(*raws):
+    """Scores made-up good emails, as scripts/score.py does."""
+    local_model.answers.clear()
+    messages = [
+        datasets.Message(str(n), raw, "good", "made up", "recent")
+        for n, raw in enumerate(raws)
+    ]
+    result = score(messages, FILTERS["model"])
+    result.model_answers = local_model.answers.copy()
+    return result, report(result, "tuning", "model")
+
+
+def test_the_report_counts_what_the_model_did_not_judge(ollama):
+    ollama.reply = WANTED
+    result, text = scored(RAW, RAW, b"From: a@example.com\n\nok")
+    assert result.meets_target
+    assert (
+        "\nEmails that reached the local model step: "
+        "clear answer 2, too little text to send 1\n"
+    ) in text
+
+
+@pytest.mark.parametrize("raw", [RAW, b"From: a@example.com\n\nok"])
+def test_a_run_without_one_clear_answer_is_not_valid(ollama, raw):
+    ollama.reply = answer("I", I=-0.1)
+    result, text = scored(raw)
+    assert not result.errors
+    assert not result.meets_target
+    assert "**no result**. This score isn't valid, because the model never" in text
 
 
 def message(number, label):

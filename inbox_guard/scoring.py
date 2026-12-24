@@ -19,6 +19,7 @@ from statistics import NormalDist
 from typing import Protocol
 
 from inbox_guard.decision import Decision, Verdict
+from inbox_guard.local_model import CLEAR
 
 TARGET = 200  # at most 1 in this many good emails may be filtered
 _Z = NormalDist().inv_cdf(0.975)  # 95%, two-sided
@@ -71,10 +72,17 @@ class Score:
         default_factory=lambda: defaultdict(Tally)
     )
     errors: Counter[str] = field(default_factory=Counter)  # by exception type
+    # What came of each email that reached the local model step, if there is one.
+    model_answers: Counter[str] = field(default_factory=Counter)
 
     @property
     def is_sample(self) -> bool:
         return self.overall.good.is_sample or self.overall.spam.is_sample
+
+    @property
+    def model_never_answered(self) -> bool:
+        """The model step ran, but it judged nothing, so the score says nothing."""
+        return bool(self.model_answers) and not self.model_answers[CLEAR]
 
     @property
     def exceeds_target(self) -> bool:
@@ -87,7 +95,8 @@ class Score:
         """Never true after an error, as a filter that fails also filters nothing."""
         good = self.overall.good
         measured = good.scored > 0 and not good.is_sample and not self.errors
-        return measured and not self.exceeds_target
+        answered = not self.model_never_answered
+        return measured and answered and not self.exceeds_target
 
     def counts_for(self, message: Message) -> tuple[Count, Count]:
         group = self.groups[message.source, message.era]
@@ -222,6 +231,11 @@ def report(result: Score, split: str, filter_name: str) -> str:
     if result.errors:
         names = ", ".join(f"{name} {n:,}" for name, n in sorted(result.errors.items()))
         lines += ["", f"Errors, counted as kept: {names}"]
+    if result.model_answers:
+        counts = ", ".join(
+            f"{k} {n:,}" for k, n in sorted(result.model_answers.items())
+        )
+        lines += ["", f"Emails that reached the local model step: {counts}"]
     return "\n".join(lines) + "\n"
 
 
@@ -230,7 +244,7 @@ def _verdict(result: Score) -> str:
         verdict = "**pass**" if result.meets_target else "**fail**"
     elif result.overall.good.is_sample:
         verdict = "**no result**, because only a sample of the good emails was scored"
-    elif result.errors:
+    elif result.errors or result.model_never_answered:
         verdict = "**no result**"
     else:
         verdict = "**not measured**, as no good emails were scored"
@@ -239,6 +253,10 @@ def _verdict(result: Score) -> str:
         verdict += (
             ". This score isn't valid, because the filter stopped with an error on "
             f"{stopped:,} {emails}"
+        )
+    if result.model_never_answered:
+        verdict += (
+            ". This score isn't valid, because the model never gave a clear answer"
         )
     return verdict
 

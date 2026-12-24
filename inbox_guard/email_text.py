@@ -1,17 +1,19 @@
 """What the local model sees of an email: From, Subject and the readable body.
 
 Nothing else is passed on, because other headers can hold another filter's verdict or
-give away which dataset an email is from. It never fails, whatever the bytes are, and
-nothing in the result can be read as a control token or as the end of the email.
+give away which dataset an email is from. Nothing in the result can be read as a control
+token or as the end of the email.
 """
 
-import html
+import codecs
 import re
-import unicodedata
+from email.errors import MessageError
+from email.header import decode_header
 from email.message import Message
 from email.parser import BytesParser
 
-from inbox_guard.headers import decode_bytes, decoded_text, headers, split_headers
+from inbox_guard.headers import headers, split_headers
+from inbox_guard.html_text import html_text
 
 # In UTF-8 bytes. A model never makes more tokens than bytes, so a text within these
 # limits always fits in the model's window, in any language.
@@ -22,63 +24,59 @@ MIN_LETTERS = 40  # in the body. With fewer, there is too little to judge
 
 # Limits that keep a hostile email from taking long.
 MAX_HEADERS_READ = 200_000
+MAX_HEADER = 2_000
 MAX_BODY_READ = 1_000_000
 MAX_CLEANED = 20_000
 MAX_PARTS = 50
 MAX_BOUNDARY_LINES = 1_000
 
-_TAG = re.compile(r"<(?:(/?)([a-zA-Z][a-zA-Z0-9]*)|!--|[!?/])")
-# Their content isn't shown to a reader. In the first group it isn't even HTML, so a "<"
-# means nothing there, and only the closing tag ends it.
-_CODE_END = {
-    name: re.compile(rf"</{name}\b", re.IGNORECASE)
-    for name in ("script", "style", "title", "textarea")
+# Blanks and marks without a shape of their own that Python counts as printable.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]"
+)
+_PART_HEADER = re.compile(
+    rb"^content-[a-z-]+[ \t]*:[^\n]*(?:\n[ \t][^\n]*)*", re.MULTILINE | re.IGNORECASE
+)
+_META_CHARSET = re.compile(
+    rb"<meta\b[^>]{0,300}?\bcharset\s{0,9}=\s{0,9}[\"']?([\w.:-]{1,40})", re.IGNORECASE
+)
+
+# Mail programs often name a charset and then use its larger successor.
+_WIDER = {
+    "gb2312": "gb18030",
+    "gbk": "gb18030",
+    "euc_kr": "cp949",
+    "shift_jis": "cp932",
+    "big5": "big5hkscs",
+    "iso8859-9": "cp1254",
 }
-_NOT_SHOWN = {"template", "noscript", "select"}
-_HIDDEN_STYLE = re.compile(
-    r"display:none|visibility:hidden|mso-hide:all"
-    r"|(?:font-size|opacity|max-height):0(?![.\d]*[1-9])"
-)
-_HIDDEN_ATTRIBUTE = re.compile(r"\shidden(?=[\s=/]|$)")
-# These don't separate words, and the second group never holds anything.
-_INLINE = set(
-    [
-        "a",
-        "abbr",
-        "b",
-        "big",
-        "code",
-        "em",
-        "font",
-        "i",
-        "s",
-        "small",
-        "span",
-        "strong",
-        "sub",
-        "sup",
-        "tt",
-        "u",
-    ]
-)
-_EMPTY = set(["area", "base", "br", "col", "hr", "img", "input", "link", "meta", "wbr"])
+_ALSO_CALLED = {"iso-8859-8-i": "iso-8859-8", "iso-8859-8-e": "iso-8859-8"}
+# Python can decode these, but they aren't for email. Some are slow, and others turn a
+# written "\u200b" into the character itself.
+_NOT_CHARSETS = {"idna", "punycode", "unicode-escape", "raw-unicode-escape"}
 
 
 def email_text(raw: bytes) -> str | None:
-    """The text for the model, or None if there is too little that can be read."""
-    try:
-        head, body = split_headers(raw)
-        found: dict[str, bytes] = {}
-        for name, value in headers(head[:MAX_HEADERS_READ]):
-            found.setdefault(name, value)
-        text = _clean(_body_text(found, body), MAX_BODY)
-        if sum(map(str.isalpha, text)) < MIN_LETTERS:
-            return None
-        sender = _clean(decoded_text(found.get("from", b"")), MAX_FROM)
-        subject = _clean(decoded_text(found.get("subject", b"")), MAX_SUBJECT)
-    except Exception:  # the parsers can fail in many ways on hostile mail
+    """The text for the model, or None if there is too little that can be read.
+
+    No email is known that makes this fail, but Python's email parser is large. Callers
+    must expect any exception, and that its message holds text from the email.
+    """
+    head, body = split_headers(raw)
+    found: dict[str, bytes] = {}
+    for name, value in headers(head[:MAX_HEADERS_READ]):
+        found.setdefault(name, value)
+    message = _parse(found, body)
+    text = "" if message is None else _clean(_read_part(message), MAX_BODY)
+    if _letters(text) < MIN_LETTERS:
         return None
+    sender = _clean(_header_text(found.get("from", b"")), MAX_FROM)
+    subject = _clean(_header_text(found.get("subject", b"")), MAX_SUBJECT)
     return f"From: {sender}\nSubject: {subject}\n\n{text}"
+
+
+def _letters(text: str) -> int:
+    return sum(map(str.isalpha, text))
 
 
 def _clean(text: str, max_bytes: int) -> str:
@@ -87,62 +85,75 @@ def _clean(text: str, max_bytes: int) -> str:
     A model's control tokens, such as <|eot_id|>, need the brackets. This comes after
     all decoding, so it doesn't matter how a token was spelled in the email.
     """
-    text = " ".join(text.split())[:MAX_CLEANED]
-    text = "".join(char for char in text if not _is_hidden(char))
+    text = " ".join(text.split())
+    # With spaces evened out, only control, formatting and unknown characters are left
+    # that aren't printable.
+    text = _BLANK.sub("", "".join(filter(str.isprintable, text)))[:MAX_CLEANED]
     text = " ".join(text.replace("<", "(").replace(">", ")").split())
     return text.encode()[:max_bytes].decode(errors="ignore")
 
 
-def _is_hidden(char: str) -> bool:
-    """Control and formatting characters, surrogates, and blanks that aren't spaces."""
-    return (
-        unicodedata.category(char) in ("Cc", "Cf", "Cs", "Co", "Cn")
-        or char in "\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0"
-        or "\ufe00" <= char <= "\ufe0f"
-    )
+# Decoding. headers.py has its own, simpler version. The first two steps were scored
+# with it, so it doesn't change along with this one.
 
 
-def _body_text(found: dict[str, bytes], body: bytes) -> str:
-    """The HTML if it says enough, as that is what a mail program shows, or the rest."""
-    message = _parse(found, body)
-    plain, shown = [], []
-    # A message without headers counts as false, so this has to ask for None.
-    for part in message.walk() if message is not None else ():
-        kind = part.get_content_type()
-        if (
-            kind not in ("text/plain", "text/html")
-            or part.get_content_disposition() == "attachment"
-        ):
-            continue
-        content = decode_bytes(
-            part.get_payload(decode=True) or b"", part.get_content_charset()
-        )
-        if kind == "text/html":
-            shown.append(html_text(content))
+def _decode(data: bytes, charset: str | None) -> str:
+    """Never fails. A byte that doesn't fit is replaced, and the rest stays readable."""
+    try:
+        name = codecs.lookup(_ALSO_CALLED.get(charset, charset) or "ascii").name
+        if name in _NOT_CHARSETS:
+            name = "ascii"
+        elif name not in ("ascii", "iso8859-1"):
+            return data.decode(_WIDER.get(name, name), "replace")
+    except (LookupError, ValueError):  # an unknown charset, or one that isn't for text
+        pass
+    # These names are often wrong. Text that fits UTF-8 is hardly ever something else.
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", "replace")
+
+
+def _header_text(value: bytes) -> str:
+    text = _decode(value[:MAX_HEADER], None)
+    try:
+        parts = decode_header(text)
+    except (MessageError, ValueError):
+        return text
+    decoded = ""
+    for part, charset in parts:
+        if isinstance(part, str):
+            decoded += part
+        elif charset is None:  # how decode_header returns text between encoded words
+            decoded += part.decode("raw-unicode-escape", "replace")
         else:
-            plain.append(content)
-    text = "\n".join(shown)
-    if sum(map(str.isalpha, text)) < MIN_LETTERS:
-        text = "\n".join([*plain, text])
-    return text
+            decoded += _decode(part, charset)
+    return decoded
+
+
+# The parts of the body
 
 
 def _parse(found: dict[str, bytes], body: bytes) -> Message | None:
     """The body's MIME parts, or None if it is built to be slow to parse.
 
-    datasets.py has the same guards. They are separate because the split of the datasets
+    datasets.py has similar guards. They are separate because the split of the datasets
     depends on that copy, so it must not change along with this one.
     """
-    body = body.replace(b"\r\r\n", b"\n").replace(b"\r\n", b"\n")
+    # The parser ends a line at a bare CR too, so the limits have to count those.
+    body = body.replace(b"\r\r\n", b"\n").replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     if len(body) > MAX_BODY_READ:
         # Cut between lines, because base64 cut within one may not decode.
         body = body[: body.rfind(b"\n", 0, MAX_BODY_READ) + 1 or MAX_BODY_READ]
     lines = [
-        name.encode() + b": " + found[name][:2_000].replace(b"\r", b" ") + b"\n"
+        name.encode() + b": " + found[name].replace(b"\r", b" ") + b"\n"
         for name in ("content-type", "content-transfer-encoding")
         if name in found
     ]
-    data = b"".join(lines) + b"\n" + body
+    # Some versions of Python take very long to read a long header of a part.
+    data = _PART_HEADER.sub(
+        lambda header: header[0][:MAX_HEADER], b"".join(lines) + b"\n" + body
+    )
     lower = data.lower()
     if (
         lower.count(b"content-type") > MAX_PARTS
@@ -154,47 +165,26 @@ def _parse(found: dict[str, bytes], body: bytes) -> Message | None:
     return BytesParser().parsebytes(data)
 
 
-def html_text(source: str) -> str:
-    """The text a reader would see, as far as that is simple to tell.
-
-    One pass that only moves forward, so the time grows with the length and no faster.
-    Something that never ends, such as an open comment, hides the rest.
-    """
-    shown: list[str] = []
-    at = 0
-    hidden, depth = "", 0  # the hidden element we are in, and how deeply it is nested
-    while tag := _TAG.search(source, at):
-        if not hidden:
-            shown.append(source[at : tag.start()])
-        closing, name = tag[1], (tag[2] or "").lower()
-        end = source.find("-->" if tag[0] == "<!--" else ">", tag.end())
-        if end < 0:
-            return html.unescape("".join(shown))
-        at = end + (3 if tag[0] == "<!--" else 1)
-        if hidden:
-            if name == hidden:
-                depth += -1 if closing else 1
-                if not depth:
-                    hidden = ""
-        elif name in _CODE_END and not closing:
-            if not (code_end := _CODE_END[name].search(source, at)):
-                return html.unescape("".join(shown))
-            at = code_end.start()
-        elif name and not closing and name not in _EMPTY:
-            attributes = source[tag.end() : min(end, tag.end() + 2_000)]
-            if name in _NOT_SHOWN or _is_hidden_element(attributes):
-                hidden, depth = name, 1
-        if name and name not in _INLINE:
-            shown.append(" ")
-    if not hidden:
-        shown.append(source[at:])
-    return html.unescape("".join(shown))
-
-
-def _is_hidden_element(attributes: str) -> bool:
-    attributes = attributes.lower()
-    style = "".join(attributes.split())
-    return bool(
-        _HIDDEN_STYLE.search(style)
-        or _HIDDEN_ATTRIBUTE.search(re.sub(r"\"[^\"]*\"|'[^']*'", "", attributes))
-    )
+def _read_part(part: Message) -> str:
+    """The text a mail program shows for this part and those in it."""
+    if part.get_content_disposition() == "attachment":
+        return ""
+    if part.is_multipart():
+        texts = [_read_part(inner) for inner in part.get_payload()]
+        if part.get_content_type() == "multipart/alternative":
+            # They all say the same, or should, and the last one is the richest. It
+            # doesn't count if it says little, for example because it is only an image.
+            for text in reversed(texts):
+                if _letters(text) >= MIN_LETTERS:
+                    return text
+        return "\n".join(texts)
+    kind = part.get_content_type()
+    if kind not in ("text/plain", "text/html"):
+        return ""
+    data = part.get_payload(decode=True) or b""
+    charset = part.get_content_charset()
+    if kind == "text/plain":
+        return _decode(data, charset)
+    if charset is None and (named := _META_CHARSET.search(data[:4_096])):
+        charset = named[1].decode()
+    return html_text(_decode(data, charset))
