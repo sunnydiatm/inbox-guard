@@ -208,9 +208,21 @@ def test_the_report_quotes_nothing_from_an_email(serve, monkeypatch, name):
         datasets.Message("SECRET-2", UNREADABLE, "good", "source", "recent"),
     ]
     result = score(messages, FILTERS[name])
-    result.model_answers = local_model.answers.copy()
     text = report(result, "made up", name)
     assert "SECRET" not in text
     assert "UnreadableEmail 1" in text
     assert "clear answer 1" in text
     assert not result.meets_target
+
+
+def test_reply_headers_reach_no_model_and_no_report(serve):
+    serve(answer(-0.001, -30.0))
+    reply = b"References: <SECRET@example.com>\n" + RAW
+    messages = [
+        datasets.Message("SECRET-1", reply, "good", "source", "recent"),
+        datasets.Message("SECRET-2", RAW, "spam", "source", "recent"),
+    ]
+    text = report(score(messages, FILTERS["model"]), "made up", "model")
+    assert "SECRET" not in text
+    assert "Local model step, good: skipped reply 1\n" in text
+    assert "Local model step, spam: clear answer 1\n" in text

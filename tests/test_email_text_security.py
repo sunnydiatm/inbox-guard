@@ -219,3 +219,35 @@ def test_the_page_reader_stays_quick(body):
     start = time.monotonic()
     email_text(mail(body, "text/html"))
     assert time.monotonic() - start < 5
+
+
+# Round 3
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        f"Content-Type: Message/RFC822\n\nSubject: Prize\n\n{PRIZE}",
+        f"Content-Type: multipart/digest; boundary=y\n\n--y\n\n\n{PRIZE}\n--y--",
+        "Content-Type: multipart/related; boundary=y\n\n--y\n"
+        f"Content-Type: message/rfc822\n\nSubject: Prize\n\n{PRIZE}\n--y--",
+    ],
+    ids=["upper case", "digest", "nested"],
+)
+def test_no_form_of_an_email_inside_an_email_is_read(inner):
+    text = email_text(parts(f"Content-Type: text/plain\n\n{FRIEND}", inner))
+    assert FRIEND in text
+    assert PRIZE not in text
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        f'<p style="font:14px a"><b style="font:0/0 a">{PRIZE}</b></p>',
+        f'<p style="font-size:0"><b style="font:inherit">{PRIZE}</b></p>',
+        f'<div style="visibility:hidden"><b>{PRIZE}</b></div>',
+        f'<div hidden><b style="visibility:visible">{PRIZE}</b></div>',
+    ],
+)
+def test_text_that_stays_hidden_is_not_read(hidden):
+    assert PRIZE not in email_text(mail(f"<p>{FRIEND}</p>{hidden}"))
