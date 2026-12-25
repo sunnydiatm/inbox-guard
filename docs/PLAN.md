@@ -29,7 +29,7 @@ only the user approves it.
   Normal mail can't show it. They are sent by hand, because the app itself never sends email
 - [ ] It is checked on real mail, by counts only, that Gmail doesn't also report an ordinary delivery as `labelsAdded` with `INBOX`.
   Otherwise the listing of new mail would leave all of it out, without an error
-- [ ] A huge email made of tiny headers can't hold up the filter ([the limit today](ARCHITECTURE.md#large-emails))
+- [x] A huge email made of tiny headers can't hold up the filter ([the limit](ARCHITECTURE.md#large-emails))
 - [x] Labelling and undo work against a fake mailbox
 - [ ] **User:** create the Google sign-in credentials and approve access
 - [ ] It runs on the real inbox in watch-only mode, where it records decisions and moves nothing

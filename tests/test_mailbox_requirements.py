@@ -881,8 +881,9 @@ def app_program(file, folder):
         while True:
             app.check_mail()
             count = gmail.db.execute("SELECT count(*) FROM mail").fetchone()[0]
-            if count and random.random() < 0.5:
-                app.undo(f"m{random.randrange(count)}")
+            number = random.randrange(count) if count else 0
+            if number % 5:  # some are left alone, so that a few stay moved
+                app.undo(f"m{number}")
     except Exception as error:
         gmail.problem(f"a copy stopped: {error!r}")
 

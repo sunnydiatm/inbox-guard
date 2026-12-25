@@ -197,7 +197,7 @@ def test_time_grows_no_faster_than_the_size(make):
             times.append(time.perf_counter() - start)
         return min(times)
 
-    small, large = seconds(make(500_000)), seconds(make(4_000_000))
+    small, large = seconds(make(20_000)), seconds(make(160_000))  # below MAX_HEADERS
     # Eight times the size. Quadratic time would be 64 times as long.
     assert large < 30 * small + 0.05
 
