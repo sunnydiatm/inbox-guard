@@ -516,7 +516,8 @@ def test_the_inbox_is_counted_separately(mailbox, capsys):
         "maxResults": ["200"],
         "includeSpamTrash": ["true"],
     }
-    assert {method for method, *_ in google.requests[1:]} == {"GET"}
+    sent = {(host, method) for method, host, *_ in google.requests}
+    assert sent == {("gmail.googleapis.com", "GET"), ("oauth2.googleapis.com", "POST")}
 
 
 def test_a_bad_message_is_counted_and_skipped(mailbox, capsys, monkeypatch):

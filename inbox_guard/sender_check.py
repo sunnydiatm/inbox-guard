@@ -16,8 +16,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from inbox_guard.gmail import Gmail, MessageGone
-from inbox_guard.google_http import GoogleError, Problem
+from inbox_guard.gmail import Gmail, MessageGone, _problem
+from inbox_guard.google_http import GoogleError, Problem, get_gmail
+from inbox_guard.google_sign_in import access_token
 from inbox_guard.sender import GMAIL, Sender, read_sender
 
 DEFAULT_MESSAGES = 200
@@ -308,7 +309,7 @@ def count_messages(
     """
     deadline = time.monotonic() + MAX_SECONDS
     failures = 0
-    for message_id in _recent_ids(box, limit, test):
+    for message_id in recent_ids(access_token().value, limit, test):
         if time.monotonic() > deadline:
             return False
         try:
@@ -335,17 +336,33 @@ def count_messages(
     return True
 
 
-def _recent_ids(box: Gmail, limit: int, test: str | None) -> list[str]:
+def ask_gmail(path: str, query: dict, token: str) -> dict:
+    """One small reply. This tries only once, as the user can start the script again."""
+    reply = get_gmail(path, query, token)
+    if reply.status != 200:
+        raise GoogleError(_problem(reply))
+    return reply.json()
+
+
+def items_in(data: dict, name: str) -> list[dict]:
+    """A list of objects. Google leaves an empty one out."""
+    items = data.get(name, [])
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise GoogleError(Problem.UNREADABLE)
+    return items
+
+
+def recent_ids(token: str, limit: int, test: str | None = None) -> list[str]:
     """The newest messages first, with spam and trash, as those are real mail too."""
     search = "-in:sent -in:draft"
     if test:
         search += f' subject:"{TEST_MARK if test == "all" else f"{TEST_MARK}-{test}"}"'
     query = {"q": search, "maxResults": limit, "includeSpamTrash": "true"}
-    # Not a public method, but it renews the access, waits and explains what is wrong.
-    items = box._get("messages", query).get("messages", [])
-    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+    items = items_in(ask_gmail("messages", query, token), "messages")
+    ids = [item.get("id") for item in items[:limit]]
+    if not all(isinstance(i, str) for i in ids):
         raise GoogleError(Problem.UNREADABLE)
-    return [item.get("id") for item in items[:limit]]  # box.message() checks each
+    return ids  # what they may hold is checked before each request
 
 
 # Reading one message

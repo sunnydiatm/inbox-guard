@@ -3,10 +3,12 @@
 Usage: uv run python scripts/check_sender_header.py
        uv run python scripts/check_sender_header.py --messages 500
        uv run python scripts/check_sender_header.py --test 3
+       uv run python scripts/check_sender_header.py --history
 
 It needs the sign-in of scripts/sign_in.py, and only reads. The output is fixed labels
 and whole numbers, and nothing is saved. --test counts only the emails in
-docs/SENDER_TESTS.md.
+docs/SENDER_TESTS.md. --history checks something else: whether the Gmail client's rule
+for new mail fits what Gmail writes in the mailbox's history.
 """
 
 import argparse
@@ -18,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from inbox_guard.gmail import Gmail
 from inbox_guard.google_http import GoogleError
+from inbox_guard.history_check import check_history
 from inbox_guard.sender_check import (
     DEFAULT_MESSAGES,
     MAX_MESSAGES,
@@ -46,16 +49,26 @@ def main(arguments: list[str] | None = None) -> int:
         help="how many of the newest messages to read, with spam and trash: 1 to "
         f"{MAX_MESSAGES}. The default is {DEFAULT_MESSAGES}",
     )
-    parser.add_argument(
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument(
         "--test",
         choices=["all", *map(str, TESTS)],
         help="count only the test emails, or one of them, by the mark in the subject",
+    )
+    choice.add_argument(
+        "--history",
+        action="store_true",
+        help="check the client's rule for new mail instead, on the history since about "
+        "the oldest of those messages",
     )
     options = parser.parse_args(arguments)
     counts = Counts()
     problem = None
     print("Reading. This can take a few minutes. Stop with Ctrl+C.", flush=True)
     try:
+        if options.history:
+            print(f"\n{check_history(options.messages)}")
+            return 0
         if not count_messages(Gmail(), counts, options.messages, options.test):
             problem = "Stopped at the time limit. The counts are of what was read."
     except GoogleError as error:

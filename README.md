@@ -88,6 +88,7 @@ have to sign in again.
 | `uv run python scripts/sign_in.py` | Signs in to Gmail, to read email. Needs the [setup](#gmail) above |
 | `uv run python scripts/sign_in.py --sign-out` | Revokes the access at Google and deletes it from this computer |
 | `uv run python scripts/check_sender_header.py` | Counts how Gmail writes its sender check on your newest 200 emails, with spam and trash. Prints only fixed labels and numbers, and saves nothing. `--messages` reads up to 500, and `--test` counts only the [test emails](docs/SENDER_TESTS.md) |
+| `uv run python scripts/check_sender_header.py --history` | Checks, by counts only, whether the app's rule for telling new mail from mail that you moved into the inbox fits your mailbox. It ends with a plain answer |
 
 **The final run** was done on December 24, 2026, and the script now refuses another. This is how it was meant to be used: start it from a commit with no uncommitted changes. As soon as it says that the only try has started, commit
 `final-score.json`, alone. Change nothing else in the repo, and don't update Ollama or Python, until the report is there. If the run
