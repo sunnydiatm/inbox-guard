@@ -113,8 +113,8 @@ uv run python scripts/watch.py --summary
 ```
 
 - **would filter:** it would have moved this email out of the inbox. An email that you archived before the check is counted too.
-- **after a gap:** it looks unwanted, but would stay. Gmail's history was incomplete, for example after the Mac was off for a week, so the
-  app can't be sure that the email is new.
+- **after a gap:** it looks unwanted, but would stay. Gmail's history didn't show whether the email is new. That can happen after the Mac was
+  off for a week, but also just after the first start.
 - **keep** and **unsure:** the email would stay.
 - **not checked:** it couldn't be checked, or you deleted it first. The app would leave it alone.
 

@@ -386,7 +386,9 @@ def test_a_broken_model_that_is_installed(started, model, capsys):
     started.arrive("a1")
     model.status = 500
     assert watch.main(["--once"]) == 1
-    assert "it failed or took too long" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "quit Ollama and open it again" in output
+    assert "The next start tries again." in output and "next round" not in output
 
 
 def test_emails_that_fail_while_the_model_works(started, model, monkeypatch, capsys):
@@ -525,7 +527,8 @@ def test_a_second_copy_during_a_round(started, model, rounds, capsys):
         assert rounds(lambda: None, lambda: None) == [5, 5, 5]
     db.close()
     assert "Another copy of this program" in (output := capsys.readouterr().out)
-    assert "It tries again in 5 minutes" in output
+    assert "you can close this window" in output
+    assert "Leave this open" not in output
     assert "first start" not in output
 
 

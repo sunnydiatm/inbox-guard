@@ -22,8 +22,8 @@ AFTER_GAP = "after a gap"
 NOT_CHECKED = "not checked"
 WAITING = "waiting"
 GAP_NOTE = (
-    '"After a gap": these look unwanted, but Gmail\'s history was incomplete, so they '
-    "would stay in the inbox."
+    '"After a gap": these look unwanted, but would stay in the inbox. Gmail\'s history '
+    "had a gap or didn't reach back far enough, so they may not be new."
 )
 COLUMNS = {
     Verdict.FILTER: "would filter",

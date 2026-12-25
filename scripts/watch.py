@@ -12,15 +12,19 @@ import sys
 
 if __name__ == "__main__":
     # Ctrl+C can come at any time, even while something is imported. A traceback would
-    # show where this folder is, so there is never one. An error's text could hold
-    # anything, so only its type is named.
+    # show where this folder is, so from here on there is none, in any thread. An
+    # error's text could hold anything, so only its type is named.
     def show(kind, *_):
         stopped = issubclass(kind, KeyboardInterrupt)
-        text = "Stopped." if stopped else f"It failed unexpectedly: {kind.__name__}."
-        print(text, file=sys.stderr)
+        failed = f"It failed unexpectedly and has stopped: {kind.__name__}."
+        print("Stopped." if stopped else f"{failed} Start it again.", file=sys.stderr)
 
     sys.excepthook = show
     sys.unraisablehook = lambda *_: None
+
+    import threading  # only now, as Ctrl+C can come during this too
+
+    threading.excepthook = lambda *_: None
 
 import argparse
 import logging
@@ -147,15 +151,18 @@ def why(outage: str, mailbox: GmailMailbox) -> str:
             require_model()
         except ModelError as error:
             return model_text(error)
-        return "The local model is installed, but it failed or took too long."
+        return (
+            "The local model is installed, but it failed or took too long. "
+            "If this goes on, quit Ollama and open it again."
+        )
     if outage == Outage.OTHER_GUARD:
-        return "Another copy of this program is checking right now. One is enough."
+        return "Another copy of this program is checking right now."
     if outage == Outage.DATABASE:
         return DATABASE_FAILED
     return f"Stopped early: {outage}."
 
 
-def one_round(guard: CountingGuard, mailbox: GmailMailbox) -> str | None:
+def one_round(guard: CountingGuard, mailbox: GmailMailbox, once: bool) -> str | None:
     """Returns the outage that ended it early, if there was one."""
     mailbox.last_problem = None
     seen = guard.check_mail()
@@ -173,7 +180,8 @@ def one_round(guard: CountingGuard, mailbox: GmailMailbox) -> str | None:
     elif not outage and not counts:
         say_now("No new email.")
     if outage != Outage.OTHER_GUARD and (waiting := guard.waiting()):
-        say_now(f"Waiting to be checked: {waiting}. The next round tries again.")
+        then = "start" if once else "round"
+        say_now(f"Waiting to be checked: {waiting}. The next {then} tries again.")
     if seen[ODD_ID]:
         say_now(f"{seen[ODD_ID]} {ODD_ID}.")
     if outage:
@@ -221,7 +229,7 @@ def _rounds(database: Database, once: bool) -> int:
         if database.moving_is_on():
             say(f"Stopped. {MOVING_IS_ON}")
             return 1
-        outage = one_round(guard, mailbox)
+        outage = one_round(guard, mailbox, once)
         if first and not outage:
             say_now(
                 "The first start worked. Only email that arrives from now on counts."
@@ -235,8 +243,13 @@ def _rounds(database: Database, once: bool) -> int:
         first = first and failed  # another copy has made the first start itself
         failures = failures + 1 if failed else 0
         minutes = min(MINUTES * 2 ** max(0, failures - 1), MAX_MINUTES)
-        if outage:
+        if failed:
             say_now(f"Leave this open. It tries again in {minutes} minutes.")
+        elif outage:
+            say_now(
+                "One copy is enough, so you can close this window. If you leave it "
+                f"open, it tries again in {minutes} minutes."
+            )
         wait(minutes * 60)
 
 
