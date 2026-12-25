@@ -4,8 +4,8 @@ Filters unwanted email out of a Gmail inbox in the background, with a chat to co
 
 ## Status
 
-Work in progress. The filter has its three steps. The app can sign in to Gmail and read an inbox, but this has only been tested against a
-made-up Google, and nothing filters a real inbox yet. What works now:
+Work in progress. The filter has its three steps. The app can sign in to Gmail and read an inbox, and
+[watch it](#watch-your-inbox) without moving anything, but this has only been tested against a made-up Google. What works now:
 
 - The decision type: keep, filter or unsure. Only a clear "filter" would move an email out of the inbox.
 - Downloading public email datasets, checking them, and splitting them into a tuning set and a final test set.
@@ -23,7 +23,8 @@ made-up Google, and nothing filters a real inbox yet. What works now:
 - Signing in to Gmail, and a client that reads the inbox. It asks Google for permission to read only, so it can't change anything.
 - Moving filtered email out of the inbox, and undoing that, **against a fake mailbox in the tests only**. Decisions, your lists and the
   undo history are kept in a database on your computer, without email text. Watch-only is the default: it records decisions and
-  moves nothing. There is no command yet to start the guard, or to switch moving on.
+  moves nothing. There is no command to switch moving on.
+- Watch-only mode for a Gmail inbox: a program that checks new email every few minutes, and shows what it would have filtered.
 
 **On the final test set, all three steps together filtered 2 of 3,315 good emails**, which passes the target of at most 1 in 200. They caught
 about 1 in 7 recent spam emails, and 42% of the spam from 2002. Read the [limits](docs/RESULTS.md#what-the-final-score-means) before relying on it:
@@ -84,6 +85,57 @@ If Google's page says that the scope is invalid, stop the command with Ctrl+C an
 wider permission, which also allows reading your Gmail settings, but still no changes. While the app is in "Testing", Google ends the sign-in after 7 days, and you
 have to sign in again.
 
+## Watch your inbox
+
+This checks new email and records what it **would** filter. **It moves nothing**: Google allows the app only to read.
+
+**Start:** do the [setup](#setup) above, with Gmail. Open the Ollama app. Then run this in a terminal window, in the folder of this
+project, and leave the window open:
+
+```
+caffeinate -i uv run python scripts/watch.py
+```
+
+It checks every 5 minutes. Only email that arrives after it has said "The first start worked" counts. `caffeinate -i` keeps the Mac awake while it runs, but
+closing the lid still puts it to sleep. That is fine: it goes on after the Mac wakes.
+
+**If something is wrong**, it says what to do:
+
+- If it says "Not started", fix the problem and start it again.
+- If it was already running, for example when the sign-in expires, leave the window open and fix the problem. It tries again by itself, after
+  30 minutes at most.
+
+**Read the summary:** run this in a second window, also while the first one runs. It shows only counts, for each reason and for
+each day. That is the day of the decision, which can be later than the day the email arrived.
+
+```
+uv run python scripts/watch.py --summary
+```
+
+- **would filter:** it would have moved this email out of the inbox. An email that you archived before the check is counted too.
+- **after a gap:** it looks unwanted, but would stay. Gmail's history didn't show whether the email is new. That can happen after the Mac was
+  off for a week, but also just after the first start.
+- **keep** and **unsure:** the email would stay.
+- **not checked:** it couldn't be checked, or you deleted it first. The app would leave it alone.
+
+**See which emails it would have filtered:** this also lists those after a gap, and says so. It prints a Gmail link for each,
+with the time of the decision and the reason. Open the links in the browser where you are signed in to Gmail. If you use several accounts there, you may have to change the `0` in `/u/0/` to `1` or `2`.
+A link may open the whole conversation, or just a list if the email was deleted. Google doesn't document these links, so they may stop
+working.
+
+```
+uv run python scripts/watch.py --links
+```
+
+**Stop:** press Ctrl+C in the first window. Start it again whenever you like, and it goes on from there.
+
+**To use another Gmail account,** stop the program and delete its database before you sign in to that account. **This deletes all decisions
+so far:**
+
+```
+rm ~/Library/Application\ Support/inbox-guard/inbox-guard.sqlite3*
+```
+
 ## Commands
 
 | Command | What it does |
@@ -95,6 +147,9 @@ have to sign in again.
 | `caffeinate -i uv run python scripts/score_final.py <filter> --use-the-only-try` | Scores the finished filter on the final test set. **This works once, ever, and has been used.** See below |
 | `uv run python scripts/try_hostile_emails.py` | Sends made-up hostile emails to the real model and shows how far they move its confidence. Needs Ollama |
 | `uv run python scripts/sign_in.py` | Signs in to Gmail, to read email. Needs the [setup](#gmail) above |
+| `caffeinate -i uv run python scripts/watch.py` | [Watches the inbox](#watch-your-inbox) until Ctrl+C, and moves nothing. `--once` checks a single time |
+| `uv run python scripts/watch.py --summary` | Shows counts of what it decided |
+| `uv run python scripts/watch.py --links` | Shows a Gmail link to each email it would have filtered, and to those after a gap |
 | `uv run python scripts/sign_in.py --sign-out` | Revokes the access at Google and deletes it from this computer |
 | `uv run python scripts/check_sender_header.py` | Counts how Gmail writes its sender check on your newest 200 emails, with spam and trash. Prints only fixed labels and numbers, and saves nothing. `--messages` reads up to 500, and `--test` counts only the [test emails](docs/SENDER_TESTS.md) |
 | `uv run python scripts/check_sender_header.py --history` | Checks, by counts only, whether the app's rule for telling new mail from mail that you moved into the inbox fits your mailbox. It ends with a plain answer |
