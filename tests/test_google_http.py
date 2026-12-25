@@ -226,7 +226,7 @@ def test_no_memory_for_a_reply(google, monkeypatch):
     reply = get_gmail("messages", {}, "TOKEN")
     monkeypatch.setattr(google_http.json, "loads", full)
     fails(Problem.TOO_LONG, reply.json)
-    monkeypatch.setattr(google_http.http.client.HTTPResponse, "read", full)
+    monkeypatch.setattr(google_http.http.client.HTTPResponse, "read1", full)
     fails(Problem.TOO_LONG, get_gmail, "messages", {}, "TOKEN")
 
 

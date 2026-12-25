@@ -105,8 +105,8 @@ def _discard(data: dict) -> None:
     if unused is None:
         return
     granted = data.get("scope")
-    only_reads = isinstance(granted, str) and set(granted.split()) <= set(Scope)
-    if only_reads:
+    scopes = set(granted.split()) if isinstance(granted, str) else set()
+    if scopes and scopes <= set(Scope):  # it can only read
         try:
             works = _saved_token() is not None
         except GoogleError as error:
@@ -138,21 +138,28 @@ def access_token(seconds: float = TIMEOUT_SECONDS) -> AccessToken:
 def sign_out() -> bool:
     """Revoke the access at Google and delete the token. False if there was none.
 
-    The files are deleted in any case. If Google couldn't revoke the access, this raises
-    GoogleError afterwards, with what the user can do about it.
+    Both files are deleted, even if one can't be read. If not every token was revoked,
+    this raises GoogleError afterwards, with what the user can do about it.
     """
-    tokens, damaged = set(), False
+    problem = None
+    try:
+        _secure_folder()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        problem = Problem.FILE
+    if problem:
+        raise GoogleError(problem)
+    tokens, unread = set(), False
     for name in (TOKEN_FILE, NEW_TOKEN_FILE):  # the second one is left from a crash
         try:
             if saved := _saved_token(name):
                 tokens.add(saved[1])
-        except GoogleError as error:
-            if error.problem is not Problem.TOKEN_FILE:
-                raise
-            damaged = True
+        except GoogleError:  # damaged, a link or not readable
+            unread = True
     revoked = [_revoke(token) for token in tokens]
     _delete_token()
-    if damaged or not all(revoked):
+    if unread or not all(revoked):
         raise GoogleError(Problem.NOT_REVOKED)
     return bool(tokens)
 
@@ -284,6 +291,9 @@ class _Listener(ThreadingHTTPServer):
     It takes one answer. Anything without the right state isn't from this sign-in, for
     example a request from another website. It is refused, and the wait goes on. So does
     a connection without a request, which browsers open in advance.
+
+    Known limit: a program that keeps opening connections very fast can push out a slow
+    one from the browser. Then the sign-in fails, but nothing leaks.
     """
 
     daemon_threads = True
@@ -461,7 +471,8 @@ def _read(name: str, damaged: Problem) -> dict | None:
     except FileNotFoundError:
         return None
     except OSError:
-        link = (FOLDER / name).is_symlink()
+        # Not Path.is_symlink(), which can raise an error with the path in it.
+        link = os.path.islink(FOLDER / name)
         problem = Problem.UNSAFE_FILE if link else Problem.FILE
     except (ValueError, RecursionError):
         problem = damaged
