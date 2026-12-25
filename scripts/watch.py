@@ -14,19 +14,28 @@ import sqlite3
 import sys
 import time
 from collections import Counter
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from inbox_guard.database import Database, State
-from inbox_guard.decision import Verdict
 from inbox_guard.gmail_mailbox import GmailMailbox
 from inbox_guard.google_http import GoogleError, Problem
 from inbox_guard.google_sign_in import access_token
 from inbox_guard.guard import ODD_ID, Guard, Outage
 from inbox_guard.local_model import ModelError, require_model
-from inbox_guard.summary import NOT_CHECKED, WAITING, links, outcome, summary
+from inbox_guard.local_model import Problem as ModelProblem
+from inbox_guard.summary import (
+    AFTER_GAP,
+    COLUMNS,
+    GAP_NOTE,
+    WAITING,
+    links,
+    outcome,
+    summary,
+)
 
 MINUTES = 5  # between two rounds
 MAX_MINUTES = 30  # after repeated failures
@@ -37,11 +46,16 @@ WATCH_ONLY = "Watch-only mode: this records decisions and moves no email."
 MOVING_IS_ON = (
     "Moving mail is switched on, but this version can only watch, so it doesn't run."
 )
+DATABASE_FAILED = (
+    "The app's folder or its database can't be used. Check that the disk isn't full."
+)
+AGAIN = "Fix this first, then start it again."
+# The text of NOT_SIGNED_IN has the command already.
 NEEDS_SIGN_IN = {
-    Problem.NOT_SIGNED_IN,
     Problem.REVOKED,
     Problem.LACKS_ACCESS,
     Problem.TOKEN_FILE,
+    Problem.WRONG_SCOPE,
 }
 
 
@@ -63,12 +77,19 @@ class CountingGuard(Guard):
     def _report(self, message_id: str, seen: Counter[str]) -> None:
         super()._report(message_id, seen)
         record = self._database.get(message_id)
-        self.outcomes[outcome(record.verdict, record.reason)] += 1
-        done = self.outcomes.total()
-        if done % PROGRESS_EVERY == 0:
+        self.outcomes[outcome(record.verdict, record.reason, record.never_move)] += 1
+        if self.outcomes.total() % PROGRESS_EVERY == 0:
+            say_now(f"Done in this round: {self.done()}. Waiting: {self.waiting()}.")
+
+    def done(self) -> int:
+        return self.outcomes.total() - self.outcomes[WAITING]
+
+    def waiting(self) -> int:
+        """All that wait, also those that this round didn't get to."""
+        with suppress(sqlite3.Error):
             unfinished = self._database.unfinished()
-            left = sum(record.state is State.WAITING for record in unfinished)
-            say_now(f"{done} emails done in this round, {left} waiting.")
+            return sum(record.state is State.WAITING for record in unfinished)
+        return 0  # the outage of the database is shown anyway
 
 
 def wait(seconds: float) -> None:
@@ -79,21 +100,33 @@ def wait(seconds: float) -> None:
         time.sleep(STEP_SECONDS)
 
 
+def model_text(error: ModelError) -> str:
+    text = f"The local model can't be used: {error}."
+    if str(error) == ModelProblem.UNREACHABLE:
+        text += " Check that Ollama is open."
+    return text
+
+
+def gmail_text(problem: Problem) -> str:
+    text = f"Gmail can't be used: {problem}."
+    if problem in NEEDS_SIGN_IN:
+        text += " To sign in, run: uv run python scripts/sign_in.py"
+    return text
+
+
 def why(outage: str, mailbox: GmailMailbox) -> str:
     if outage == Outage.MAILBOX and mailbox.last_problem:
-        text = f"Gmail can't be used: {mailbox.last_problem}."
-        if mailbox.last_problem in NEEDS_SIGN_IN:
-            text += (
-                " To sign in, run this in another window: "
-                "uv run python scripts/sign_in.py"
-            )
-        return text
+        return gmail_text(mailbox.last_problem)
     if outage == Outage.MODEL:
         try:
             require_model()
         except ModelError as error:
-            return f"The local model can't be used: {error}."
+            return model_text(error)
         return "The local model is installed, but it failed or took too long."
+    if outage == Outage.OTHER_GUARD:
+        return "Another copy of this program is checking right now. One is enough."
+    if outage == Outage.DATABASE:
+        return DATABASE_FAILED
     return f"Stopped early: {outage}."
 
 
@@ -103,17 +136,19 @@ def one_round(guard: CountingGuard, mailbox: GmailMailbox) -> str | None:
     seen = guard.check_mail()
     counts = guard.outcomes
     outage = next((o for o in Outage if seen[o]), None)
-    if counts.total() > counts[WAITING]:
-        say_now(
-            f"Checked: {counts.total() - counts[WAITING]}. "
-            f"Would be filtered: {counts[Verdict.FILTER]}. "
-            f"Would stay: {counts[Verdict.KEEP] + counts[Verdict.UNSURE]}. "
-            f"Couldn't be checked: {counts[NOT_CHECKED]}."
-        )
+    if guard.done():
+        parts = [
+            f"{label.capitalize()}: {counts[what]}."
+            for what, label in COLUMNS.items()
+            if what != AFTER_GAP or counts[what]
+        ]
+        say_now(f"Done: {guard.done()}. {' '.join(parts)}")
+        if counts[AFTER_GAP]:
+            say_now(GAP_NOTE)
     elif not outage and not counts:
         say_now("No new email.")
-    if counts[WAITING]:
-        say_now(f"Failed for now: {counts[WAITING]}. This is tried again.")
+    if outage != Outage.OTHER_GUARD and (waiting := guard.waiting()):
+        say_now(f"Waiting to be checked: {waiting}.")
     if seen[ODD_ID]:
         say_now(f"{seen[ODD_ID]} {ODD_ID}.")
     if outage:
@@ -126,13 +161,14 @@ def watch(once: bool) -> int:
     try:
         require_model()
     except ModelError as error:
-        say(f"Not started. The local model can't be used: {error}.")
-        say("Check that Ollama is open, then start this again.")
+        say(f"Not started. {model_text(error)}")
+        say(AGAIN)
         return 1
     try:
         database = Database()
     except (OSError, sqlite3.Error):
-        say("Not started. The app's folder or its database can't be used.")
+        say(f"Not started. {DATABASE_FAILED}")
+        say(AGAIN)
         return 1
     try:
         if database.moving_is_on():
@@ -141,12 +177,9 @@ def watch(once: bool) -> int:
         try:
             access_token()
         except GoogleError as error:
-            say(f"Not started. Gmail can't be used: {error}.")
-            if error.problem in NEEDS_SIGN_IN:
-                say("To sign in, run: uv run python scripts/sign_in.py")
+            say(f"Not started. {gmail_text(error.problem)}")
+            say(AGAIN)
             return 1
-        if database.cursor() is None:
-            say("This is the first start. Only email that arrives from now on counts.")
         if not once:
             say(f"It checks every {MINUTES} minutes. Stop it with Ctrl+C.")
         return _rounds(database, once)
@@ -158,19 +191,27 @@ def _rounds(database: Database, once: bool) -> int:
     mailbox = GmailMailbox()
     guard = CountingGuard(mailbox, database)
     failures = 0
+    first = database.cursor() is None
     while True:
         if database.moving_is_on():
             say(f"Stopped. {MOVING_IS_ON}")
             return 1
         outage = one_round(guard, mailbox)
+        if first and not outage:
+            say_now(
+                "The first start worked. Only email that arrives from now on counts."
+            )
         if once:
+            if outage:
+                say("Run this again later.")
             return 1 if outage else 0
         # Another copy that is checking isn't a failure.
         failed = outage and outage != Outage.OTHER_GUARD
+        first = first and failed  # another copy has made the first start itself
         failures = failures + 1 if failed else 0
         minutes = min(MINUTES * 2 ** max(0, failures - 1), MAX_MINUTES)
-        if failed:
-            say_now(f"It goes on by itself. Next try in {minutes} minutes.")
+        if outage:
+            say_now(f"Leave this open. It tries again in {minutes} minutes.")
         wait(minutes * 60)
 
 
@@ -200,7 +241,8 @@ def main(arguments: list[str] | None = None) -> int:
             return 0
         return watch(options.once)
     except sqlite3.Error:
-        say("The app's database can't be used right now. Try again.")
+        say(DATABASE_FAILED)
+        say("Then run this again.")
         return 1
     except KeyboardInterrupt:
         say("\nStopped. Start it again at any time, and it goes on from here.")

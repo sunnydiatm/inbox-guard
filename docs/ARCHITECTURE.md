@@ -92,8 +92,9 @@ is wrong if not. Then it does a round every 5 minutes until Ctrl+C.
 - **While the Mac sleeps**, nothing runs. The wait goes by the wall clock too, so a round starts soon after the Mac wakes.
 - **A restart** goes on where it stopped, because each decision is saved at once. An email that was being checked is checked again.
   Stopping counts as one of its 3 tries.
-- **Two copies** do no harm. If one is in the middle of a round, the other says so and tries again later.
-- **The screen** shows counts and fixed text. `--summary` (`summary.py`) counts the decisions by day and by reason. Only `--links` says which
+- **Two copies** do no harm. If one is in the middle of a round, the other says so and tries again after the usual wait.
+- **The screen** shows counts and fixed text. `--summary` (`summary.py`) counts the decisions by the day they were made, and by reason.
+  Emails found after a gap in the history that look unwanted are counted apart, because they would stay in the inbox. Only `--links` says which
   emails they are about: the time of the decision, the fixed reason, and a link to Gmail with the message id. Nothing is written to a log
   file, so outages are only in the window where the program runs.
 - **Another account:** the app can't tell if the user signs in to another one. The database has to be removed first.

@@ -18,13 +18,19 @@ from inbox_guard.guard import GAVE_UP, GONE
 LINK = "https://mail.google.com/mail/u/0/#all/"
 
 NOTHING_YET = "Nothing is recorded yet."
+AFTER_GAP = "after a gap"
 NOT_CHECKED = "not checked"
 WAITING = "waiting"
+GAP_NOTE = (
+    '"After a gap": these look unwanted, but Gmail\'s history was incomplete, so they '
+    "would stay in the inbox."
+)
 COLUMNS = {
     Verdict.FILTER: "would filter",
+    AFTER_GAP: AFTER_GAP,
     Verdict.KEEP: "keep",
     Verdict.UNSURE: "unsure",
-    NOT_CHECKED: "not checked",
+    NOT_CHECKED: NOT_CHECKED,
 }
 
 
@@ -40,12 +46,14 @@ class Row(NamedTuple):
         return datetime.fromisoformat(self.decided_at).astimezone()
 
 
-def outcome(verdict: str | None, reason: str | None) -> str:
+def outcome(verdict: str | None, reason: str | None, never_move: int) -> str:
     """One of COLUMNS, or WAITING if there is no decision yet."""
     if verdict is None:
         return WAITING
     if reason in (GAVE_UP.reason, GONE.reason):
         return NOT_CHECKED
+    if verdict == Verdict.FILTER and never_move:
+        return AFTER_GAP
     return Verdict(verdict)
 
 
@@ -70,15 +78,14 @@ def summary() -> str:
         return NOTHING_YET
     days: dict[str, Counter[str]] = {}
     reasons: Counter[tuple[str, str]] = Counter()
-    waiting = after_gap = 0
+    waiting = 0
     for row in rows:
-        what = outcome(row.verdict, row.reason)
+        what = outcome(row.verdict, row.reason, row.never_move)
         if what == WAITING:
             waiting += 1
             continue
         days.setdefault(f"{row.when:%Y-%m-%d}", Counter())[what] += 1
         reasons[what, row.reason] += 1
-        after_gap += what == Verdict.FILTER and row.never_move
     lines = []
     if days:
         lines.append("day       " + "".join(f"{c:>14}" for c in COLUMNS.values()))
@@ -88,11 +95,8 @@ def summary() -> str:
         for (what, reason), count in reasons.most_common():
             lines.append(f"{count:>6}  {COLUMNS[what]}: {reason}")
         lines.append("")
-    if after_gap:
-        lines.append(
-            f'{after_gap} of "would filter" came in while Gmail\'s history had a gap. '
-            "They would stay in the inbox."
-        )
+    if any(what == AFTER_GAP for what, _ in reasons):
+        lines.append(GAP_NOTE)
     lines.append(f"Waiting to be checked: {waiting}")
     return "\n".join(lines)
 

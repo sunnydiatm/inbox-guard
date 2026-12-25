@@ -98,22 +98,31 @@ caffeinate -i uv run python scripts/watch.py
 ```
 
 It checks every 5 minutes. Only email that arrives after the first start counts. `caffeinate -i` keeps the Mac awake while it runs, but
-closing the lid still puts it to sleep. That is fine: it goes on after the Mac wakes. If something is wrong, such as an expired sign-in, it says
-what to do and goes on by itself once that is fixed.
+closing the lid still puts it to sleep. That is fine: it goes on after the Mac wakes.
 
-**Read the summary:** run this in a second window, also while the first one runs. It shows only counts, for each day and each reason.
+**If something is wrong**, it says what to do:
+
+- If it says "Not started", fix the problem and start it again.
+- If it was already running, for example when the sign-in expires, leave the window open and fix the problem. It tries again by itself, after
+  30 minutes at most.
+
+**Read the summary:** run this in a second window, also while the first one runs. It shows only counts, for each reason and for
+each day. That is the day of the decision, which can be later than the day the email arrived.
 
 ```
 uv run python scripts/watch.py --summary
 ```
 
-- **would filter:** it would have moved this email out of the inbox.
+- **would filter:** it would have moved this email out of the inbox. An email that you archived before the check is counted too.
+- **after a gap:** it looks unwanted, but would stay. Gmail's history was incomplete, for example after the Mac was off for a week, so the
+  app can't be sure that the email is new.
 - **keep** and **unsure:** the email would stay.
-- **not checked:** it couldn't be checked, or you deleted it first. It would stay too.
+- **not checked:** it couldn't be checked, or you deleted it first. The app would leave it alone.
 
-**See which emails it would have filtered:** this prints a Gmail link for each, with the time of the decision and the reason. Open the links
-in the browser where you are signed in to Gmail. If you use several accounts there, you may have to change the `0` in `/u/0/` to `1` or `2`.
-Google doesn't document these links, so they may stop working.
+**See which emails it would have filtered:** this also lists those after a gap, and says so. It prints a Gmail link for each,
+with the time of the decision and the reason. Open the links in the browser where you are signed in to Gmail. If you use several accounts there, you may have to change the `0` in `/u/0/` to `1` or `2`.
+A link may open the whole conversation, or just a list if the email was deleted. Google doesn't document these links, so they may stop
+working.
 
 ```
 uv run python scripts/watch.py --links
@@ -121,8 +130,12 @@ uv run python scripts/watch.py --links
 
 **Stop:** press Ctrl+C in the first window. Start it again whenever you like, and it goes on from there.
 
-To use another Gmail account, stop the program and delete `inbox-guard.sqlite3` in `~/Library/Application Support/inbox-guard` before you
-sign in to it. That also deletes all decisions so far.
+**To use another Gmail account,** stop the program and delete its database before you sign in to that account. **This deletes all decisions
+so far:**
+
+```
+rm ~/Library/Application\ Support/inbox-guard/inbox-guard.sqlite3*
+```
 
 ## Commands
 
@@ -137,7 +150,7 @@ sign in to it. That also deletes all decisions so far.
 | `uv run python scripts/sign_in.py` | Signs in to Gmail, to read email. Needs the [setup](#gmail) above |
 | `caffeinate -i uv run python scripts/watch.py` | [Watches the inbox](#watch-your-inbox) until Ctrl+C, and moves nothing. `--once` checks a single time |
 | `uv run python scripts/watch.py --summary` | Shows counts of what it decided |
-| `uv run python scripts/watch.py --links` | Shows a Gmail link to each email it would have filtered |
+| `uv run python scripts/watch.py --links` | Shows a Gmail link to each email it would have filtered, and to those after a gap |
 | `uv run python scripts/sign_in.py --sign-out` | Revokes the access at Google and deletes it from this computer |
 
 **The final run** was done on December 24, 2026, and the script now refuses another. This is how it was meant to be used: start it from a commit with no uncommitted changes. As soon as it says that the only try has started, commit

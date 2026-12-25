@@ -19,6 +19,7 @@ from inbox_guard.google_http import Problem
 from inbox_guard.google_sign_in import Scope
 from inbox_guard.guard import GAVE_UP, Guard
 from inbox_guard.mailbox import MailboxError, MessageGone
+from inbox_guard.summary import GAP_NOTE
 from scripts import watch
 
 ROOT = "/gmail/v1/users/me/"
@@ -98,7 +99,7 @@ def model(monkeypatch):
 def started(inbox, model, capsys):
     """After the first start, which judges nothing."""
     assert watch.main(["--once"]) == 0
-    assert "first start" in capsys.readouterr().out
+    assert "The first start worked." in capsys.readouterr().out
     return inbox
 
 
@@ -169,7 +170,7 @@ def test_it_decides_and_only_ever_reads(started, google, capsys, caplog):
     assert watch.main(["--once"]) == 0
     captured = capsys.readouterr()
     assert "moves no email" in captured.out
-    line = "Checked: 2. Would be filtered: 1. Would stay: 1. Couldn't be checked: 0."
+    line = "Done: 2. Would filter: 1. Keep: 0. Unsure: 1. Not checked: 0."
     assert line in captured.out
     assert verdicts() == {"a1f00d": "filter", "b2f00d": "unsure"}
     assert {record.state for record in records().values()} == {State.LEFT}
@@ -195,9 +196,9 @@ def test_progress_is_shown_as_counts(started, capsys):
         started.arrive(f"f00d{number}")
     assert watch.main(["--once"]) == 0
     output = capsys.readouterr().out
-    assert "10 emails done in this round, 15 waiting." in output
-    assert "20 emails done in this round, 5 waiting." in output
-    assert "Checked: 25." in output
+    assert "Done in this round: 10. Waiting: 15." in output
+    assert "Done in this round: 20. Waiting: 5." in output
+    assert "Done: 25." in output
     assert_private(output, "f00d")
 
 
@@ -205,7 +206,10 @@ def test_a_deleted_email(started, capsys):
     started.arrive("a1")
     del started.mail["a1"]
     assert watch.main(["--once"]) == 0
-    assert "Couldn't be checked: 1." in capsys.readouterr().out
+    assert (
+        "Done: 1. Would filter: 0. Keep: 0. Unsure: 0. Not checked: 1."
+        in capsys.readouterr().out
+    )
 
 
 # Moving is impossible
@@ -250,20 +254,27 @@ def test_no_start_without_the_model(inbox, google, capsys):
     assert watch.main([]) == 1  # nothing listens there
     output = capsys.readouterr().out
     assert str(local_model.Problem.UNREACHABLE) in output
+    assert "Ollama is open" in output
     assert google.requests == []
     assert not (database.FOLDER / database.FILE).exists()
 
 
-def test_no_start_with_another_version_of_the_model(inbox, model, capsys):
-    model.tags = {"models": [INSTALLED | {"digest": "other"}]}
+@pytest.mark.parametrize(
+    ("models", "problem"),
+    [([INSTALLED | {"digest": "other"}], "OTHER_VERSION"), ([], "NOT_INSTALLED")],
+)
+def test_no_start_without_the_right_model(inbox, model, capsys, models, problem):
+    model.tags = {"models": models}
     assert watch.main([]) == 1
-    assert str(local_model.Problem.OTHER_VERSION) in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert local_model.Problem[problem] in output
+    assert "Ollama is open" not in output
 
 
 def test_no_start_without_a_sign_in(inbox, model, capsys):
     (google_sign_in.FOLDER / "token.json").unlink()
     assert watch.main([]) == 1
-    assert "scripts/sign_in.py" in capsys.readouterr().out
+    assert capsys.readouterr().out.count("scripts/sign_in.py") == 1
 
 
 def test_no_start_with_an_expired_sign_in(inbox, model, capsys):
@@ -272,6 +283,33 @@ def test_no_start_with_an_expired_sign_in(inbox, model, capsys):
     output = capsys.readouterr().out
     assert str(Problem.REVOKED) in output and "scripts/sign_in.py" in output
     assert_private(output)
+
+
+def test_the_wrong_permission(inbox, model, capsys):
+    inbox.token = [(200, granted(scope="https://mail.google.com/"))]
+    assert watch.main([]) == 1
+    output = capsys.readouterr().out
+    assert Problem.WRONG_SCOPE in output and "scripts/sign_in.py" in output
+
+
+def test_the_first_start_is_announced_once_it_worked(inbox, model, rounds, capsys):
+    inbox.broken["messages"] = (500, {})
+
+    def recover():
+        assert "first start" not in capsys.readouterr().out
+        inbox.broken.clear()
+
+    rounds(recover, lambda: None)
+    assert capsys.readouterr().out.count("The first start worked.") == 1
+
+
+def test_mail_after_a_gap_is_not_called_filtered(started, capsys):
+    started.arrive("a1", SPAM)  # the newest, so a listing by time finds it
+    started.broken["history"] = (404, error("notFound"))
+    assert watch.main(["--once"]) == 0
+    output = capsys.readouterr().out
+    assert "Done: 1. Would filter: 0. After a gap: 1." in output
+    assert GAP_NOTE in output
 
 
 def test_no_start_if_the_folder_is_a_link(inbox, model, tmp_path, capsys):
@@ -298,7 +336,7 @@ def test_the_sign_in_expires_and_comes_back(started, rounds, google, capsys):
     output = capsys.readouterr().out
     assert str(Problem.REVOKED) in output
     assert "uv run python scripts/sign_in.py" in output
-    assert "Next try in 5 minutes" in output
+    assert "It tries again in 5 minutes" in output
     assert verdicts() == {"a1": "filter"}
     assert_only_reads(google)
     assert_private(output)
@@ -323,7 +361,7 @@ def test_the_model_stops_and_comes_back(started, rounds, monkeypatch, capsys):
     assert waited == [5, 5, 10, 20, 30, 30, 5, 5]
     output = capsys.readouterr().out
     assert str(local_model.Problem.UNREACHABLE) in output
-    assert "Failed for now: 1. This is tried again." in output
+    assert "Waiting to be checked: 2." in output
     assert verdicts() == {"a1": "filter", "a2": "unsure"}
 
 
@@ -415,7 +453,9 @@ def test_a_second_copy_during_a_round(started, model, rounds, capsys):
         # It isn't a failure, so it doesn't wait longer.
         assert rounds(lambda: None, lambda: None) == [5, 5, 5]
     db.close()
-    assert "another guard is checking" in capsys.readouterr().out
+    assert "Another copy of this program" in (output := capsys.readouterr().out)
+    assert "It tries again in 5 minutes" in output
+    assert "first start" not in output
 
 
 # The summary and the links
@@ -458,11 +498,12 @@ def test_the_summary(utc, capsys):
     db.close()
     output = capsys.readouterr().out
     lines = [line.split() for line in output.splitlines()]
-    assert ["2026-12-01", "1", "0", "0", "1"] in lines
-    assert ["2026-12-02", "1", "1", "0", "0"] in lines
-    assert ["all", "2", "1", "0", "1"] in lines
-    assert "2  would filter: looks like junk" in output
-    assert '1 of "would filter" came in while' in output
+    assert ["2026-12-01", "1", "0", "0", "0", "1"] in lines
+    assert ["2026-12-02", "0", "1", "1", "0", "0"] in lines
+    assert ["all", "1", "1", "1", "0", "1"] in lines
+    assert "1  would filter: looks like junk" in output
+    assert "1  after a gap: looks like junk" in output
+    assert GAP_NOTE in output
     assert "Waiting to be checked: 1" in output
     assert "f00d" not in output
 
@@ -504,7 +545,7 @@ def test_an_outage_of_the_database(started, monkeypatch, capsys):
     monkeypatch.setattr(Database, "add_new", broken)
     assert watch.main(["--once"]) == 1
     output = capsys.readouterr().out
-    assert "the database can't be used" in output
+    assert "disk isn't full" in output
     assert_private(output)
 
 
