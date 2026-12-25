@@ -6,6 +6,8 @@ from collections.abc import Container
 from email.errors import MessageError
 from email.header import decode_header
 
+# How much header text the lists and the header signals read. Honest mail has far less.
+MAX_HEADERS = 500_000
 MAX_TEXT_BYTES = 2_000  # of a header that is decoded, as a hostile one can be long
 
 # Python can decode these, but they aren't for email. The first two are for domain names
@@ -13,6 +15,8 @@ MAX_TEXT_BYTES = 2_000  # of a header that is decoded, as a hostile one can be l
 _NOT_CHARSETS = {"idna", "punycode", "unicode-escape", "raw-unicode-escape"}
 
 _HEADERS_END = re.compile(rb"^\r*\n", re.MULTILINE)
+# Up to the last line that surely starts a new header. The header before it is whole.
+_WHOLE_HEADERS = re.compile(rb".*\n(?=[^ \t\r])", re.DOTALL)
 HEADER = re.compile(rb"([!-9;-~]+)[ \t]*:(.*)", re.DOTALL)
 
 
@@ -20,6 +24,21 @@ def split_headers(raw: bytes) -> tuple[bytes, bytes]:
     """The headers and the body. Only a truly empty line separates them."""
     end = _HEADERS_END.search(raw)
     return (raw[: end.start()], raw[end.end() :]) if end else (raw, b"")
+
+
+def limited_headers(raw: bytes) -> tuple[bytes, bool]:
+    """The headers, and whether that is all of them.
+
+    Above MAX_HEADERS it is only the whole headers at the start. The one that the limit
+    cuts is left out, because half an address can be somebody else's.
+    """
+    end = _HEADERS_END.search(raw, 0, MAX_HEADERS)
+    if end:
+        return raw[: end.start()], True
+    if len(raw) <= MAX_HEADERS:
+        return raw, True
+    whole = _WHOLE_HEADERS.match(raw, 0, MAX_HEADERS)
+    return whole[0] if whole else b"", False
 
 
 def headers(raw: bytes) -> list[tuple[str, bytes]]:

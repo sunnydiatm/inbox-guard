@@ -372,7 +372,7 @@ def test_nothing_raises_on_malformed_input():
 )
 def test_long_hostile_headers_are_read_quickly(piece):
     started = time.monotonic()
-    long = piece * (1_000_000 // len(piece))
+    long = piece * (450_000 // len(piece.encode()))  # below MAX_HEADERS
     read_sender(mail(gmail(), sender=f"From: {long}"))
     read_sender(mail(f"Authentication-Results: mx.google.com; {long}"))
     read_sender(mail(gmail(f"dmarc=pass header.from={long}")))

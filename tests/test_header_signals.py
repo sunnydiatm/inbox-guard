@@ -161,7 +161,7 @@ def test_malformed_mail_gives_no_opinion(raw):
     ["=?", "=?utf-8?q?", "=?utf-8?q?a?= ", "=?punycode?q?a-b?= ", "<", ZERO, "a\u0430"],
 )
 def test_hostile_mail_is_read_quickly(part):
-    text = (part * 2_000_000)[:2_000_000]
+    text = (part * 50_000)[:50_000]  # all together below MAX_HEADERS
     raw = f"From: {text} <a@example.com>\nSubject: {text}\n{text}: x\n\n".encode()
     start = time.perf_counter()
     check_headers(raw)
@@ -170,7 +170,7 @@ def test_hostile_mail_is_read_quickly(part):
 
 def test_many_headers_are_read_quickly():
     start = time.perf_counter()
-    check_headers(b"Subject: a\n b\n" * 200_000)
+    check_headers(b"Subject: a\n b\n" * 30_000)
     assert time.perf_counter() - start < 2
 
 

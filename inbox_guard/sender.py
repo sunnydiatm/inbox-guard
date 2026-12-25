@@ -8,7 +8,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-from inbox_guard.headers import headers, split_headers
+from inbox_guard.headers import headers, limited_headers
 
 MAX_ADDRESS = 320  # 64 before the @ and 255 after it
 GMAIL = "mx.google.com"  # the name Gmail gives itself in the results it adds
@@ -43,10 +43,15 @@ class Sender:
 
 
 def read_sender(raw: bytes) -> Sender:
-    found = headers(raw)
+    """If there are too many headers to read, the sender is never established.
+
+    What wasn't read could be a second From. The block list still gets the addresses in
+    the part that was read.
+    """
+    top, complete = limited_headers(raw)
+    found = headers(top)
     senders = [_text(value) for name, value in found if name == "from"]
     # Some programs end a line at a bare CR, and could see another From after it.
-    top = split_headers(raw)[0]
     bare_cr = re.search(rb"\r[^\r\n]", top)
     named = {_before_next_header(value) for value in senders}
     if bare_cr:
@@ -56,7 +61,7 @@ def read_sender(raw: bytes) -> Sender:
         named |= {_text(value) for name, value in headers(lines) if name == "from"}
     addresses = frozenset(a for value in named for a in _all_addresses(value))
     established = None
-    if len(senders) == 1 and not bare_cr:
+    if complete and len(senders) == 1 and not bare_cr:
         established = _only_address(senders[0])
     if established is not None:  # the looser reading can miss it in a crafted name
         addresses |= {established}
