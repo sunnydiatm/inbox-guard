@@ -1,6 +1,10 @@
-import pytest
+import socket
+import ssl
 
-from inbox_guard import datasets, local_model
+import pytest
+from fake_google import GMAIL, OAUTH, FakeGoogle, make_certificate
+
+from inbox_guard import datasets, gmail, google_http, google_sign_in, local_model
 from scripts import score_final
 
 REAL_FILES = {file.name for file in datasets.FILES}
@@ -28,3 +32,38 @@ def no_real_final_test_set(monkeypatch):
         return load(split, root, files, *rest)
 
     monkeypatch.setattr(datasets, "_load", load_unless_real)
+
+
+@pytest.fixture(autouse=True)
+def no_real_google(monkeypatch, tmp_path):
+    """Tests never reach Google, open a browser or use the real sign-in files."""
+
+    def refuse(*_):
+        raise AssertionError("a test tried to reach Google or open a browser")
+
+    monkeypatch.setattr(google_http, "_dial", refuse)
+    monkeypatch.setattr(google_sign_in, "_open_browser", refuse)
+    monkeypatch.setattr(google_sign_in, "FOLDER", tmp_path / "home" / "inbox-guard")
+    monkeypatch.setattr(gmail, "WAITS_SECONDS", (0, 0, 0))
+
+
+@pytest.fixture(scope="session")
+def certificate(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("certificate")
+    return make_certificate(folder, "google", [GMAIL, OAUTH])
+
+
+@pytest.fixture
+def google(monkeypatch, certificate):
+    """A fake Google, which the app trusts and reaches in place of the real one."""
+    fake = FakeGoogle(*certificate)
+    trusting = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    trusting.load_verify_locations(certificate[0])
+
+    def dial(_host):
+        return socket.create_connection(("127.0.0.1", fake.port), timeout=5)
+
+    monkeypatch.setattr(google_http, "_dial", dial)
+    monkeypatch.setattr(google_http, "_context", lambda: trusting)
+    yield fake
+    fake.close()

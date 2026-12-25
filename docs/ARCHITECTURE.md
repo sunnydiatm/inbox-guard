@@ -25,6 +25,11 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
      Replies, meaning any email with `In-Reply-To` or `References`, aren't sent to the model. The step can't keep an email either. The
      threshold was chosen on the tuning set.
 - **Mailbox:** the only code that talks to Gmail. It can read, label, archive and undo, and has no function to delete or send.
+  Only the reading part is built:
+  - `google_http.py` sends every request to Google, and refuses all but a short list.
+  - `google_sign_in.py` signs in with the browser, keeps the two private files, renews the access and signs out.
+  - `gmail.py` lists what was delivered to the inbox since the last time, and gives a message's exact bytes and its labels. It isn't connected
+    to the filter yet.
 - **Database:** a local SQLite file of decisions, lists and undo history, kept outside the repo.
 - **Chat:** a web page served only to this computer. The model turns a request into one of a fixed set of commands, and code runs it.
 
@@ -46,7 +51,15 @@ These are requirements for the phases that build each part, and each needs a tes
 - **Chat page:** email and model text is shown as plain text, and the page loads nothing from the internet.
 - **Other websites** can send requests to a page on this computer. The server listens on 127.0.0.1 only, checks `Host` and
   `Origin`, needs a secret for every request that reads or changes data, and never changes anything on a GET.
-- **Gmail access:** the documented permission for labelling, `gmail.modify`, also allows sending and moving to trash. Google's
+- **Reading Gmail:** the app asks for `gmail.messages.readonly`, or for `gmail.readonly` if the user chooses that. The code has no other,
+  and refuses a sign-in that grants anything else, so Google itself stops any change. Only GET requests for the message list, one message
+  and the history can go to Gmail. The addresses are fixed in the code, certificates are checked, and proxies and redirects aren't used.
+- **Signing in:** the browser comes back to a free port on 127.0.0.1. Only one answer with the right `state` counts, and the code in it is
+  useless without the PKCE secret. The page it gets is fixed text.
+- **Google secrets:** the client file and the token are in `~/Library/Application Support/inbox-guard`, which only the user can open. Files
+  that others can read are made private, and links or another user's files are refused. The access token is only in memory. Errors are fixed
+  text, and nothing prints a secret.
+- **Changing Gmail (not built):** the documented permission for labelling, `gmail.modify`, also allows sending and moving to trash. Google's
   API description lists narrower ones, such as `gmail.messages.modify`, which phase 3 tries first. Either way, the mailbox
   code refuses any label outside a fixed list, above all `TRASH` and `SPAM`.
 - **Watch-only is the default.** Moving mail has to be switched on.
@@ -55,6 +68,9 @@ These are requirements for the phases that build each part, and each needs a tes
 
 An email of 25 MB made of tiny headers takes the header reader about 14 seconds. The model step reads only the start of the headers, but
 the lists and header signals read them all. Settle this before real mail is connected.
+
+The Gmail client accepts replies of up to 100 MB, which fits the 70 MB that Google documents as the largest received email. A larger one
+gives an error for that message, and it has to stay in the inbox.
 
 ## Gmail's sender check
 
