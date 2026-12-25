@@ -61,7 +61,7 @@ The lists and header signals read at most 500,000 bytes of headers (`MAX_HEADERS
   address can be somebody else's. A blocked sender whose From comes after the limit is missed.
 - **Header signals have no opinion.** The part that wasn't read could show that the email is a reply.
 
-Then the model step decides as usual. It has its own, lower limits.
+Then the model step decides as usual. It has its own, lower limits, so it misses a sign of a reply after the first 200,000 bytes.
 
 Without the limit, a 25 MB email took these two steps up to about a minute on the user's busy Mac. Tiny headers took 11 seconds, and a huge
 From full of brackets or quotes took longest. Now the slowest email found takes 1 to 1.5 seconds. No shape was found for which the time

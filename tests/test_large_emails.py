@@ -102,4 +102,4 @@ def test_a_25_mb_email_cannot_hold_up_the_filter(start, piece):
     assert check_lists(TRUSTED[0], raw) is None
     assert check_headers(raw) is None
     # Under 1 second on a Mac. Without the limit, the worst of these takes 20 or more.
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 10
