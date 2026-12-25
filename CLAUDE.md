@@ -9,7 +9,7 @@ Read `docs/PLAN.md` for the phases and what is open, `docs/ARCHITECTURE.md` for 
 - **The main session is the lead.** The user asked for a multi-agent setup, so for every build task, start the `builder`, `tester`, `reviewer` and `security-checker` agents and follow the loop in `docs/AGENTS.md`. The user doesn't need to ask each time.
 - Work without asking about each step. Stop for the user only for a merge into `main`, a step marked **User** in the plan, a change to the permission settings, or a task that failed 3 rounds.
 - If the user asks for a plan or a document to decide on, write it and wait for their decision before building.
-- Tick off `docs/PLAN.md`, add choices to `docs/DECISIONS.md` and put scores in `docs/RESULTS.md` as part of the task that changes them.
+- Tick off `docs/PLAN.md`, add choices to `docs/DECISIONS.md` and put scores in `docs/RESULTS.md` as part of the task that changes them. Keep `README.md` matching what is built.
 
 ## Rules for every agent
 
@@ -36,12 +36,13 @@ Read `docs/PLAN.md` for the phases and what is open, `docs/ARCHITECTURE.md` for 
 | `uv run ruff check && uv run ruff format --check` | Checks the code |
 | `scripts/merge_to_develop.sh <number>` | Merges a pull request into `develop`, if its tests passed |
 
-## Where things stand (December 23, 2026)
+## Where things stand (December 24, 2026)
 
 The lead updates this section at the end of each phase.
 
-- The user has approved the docs. Phase 1 is in pull request #2, from `inbox-guard` to `main`, and only the user merges it.
-- `develop` doesn't exist yet. Once #2 is merged, create it from the updated `main` and push it. If #2 is still open, tell the user and wait.
-- The first pull request into `develop` also tests the merge script, which has only been seen refusing so far.
-- Next is phase 2, which needs no Gmail access. In order: choose the public datasets and split them, build the scoring, then add the lists, the header signals and the local model, scoring each on the tuning set.
-- `gemma4:e2b` is installed in Ollama on the user's Mac, which has 16 GB of memory. In an earlier project it misread rules it was given, so measure it before relying on it.
+- Phase 1 is in `main`. Phase 2 is finished in `develop`, and goes into `main` with a pull request that only the user approves.
+- The filter has three steps: lists, header signals and a local model. The model is `llama3.2` in Ollama, not `gemma4:e2b`, which did worse.
+- **The final test set has been used.** 2 of 3,315 good emails were filtered, which passes. About 1 in 7 recent spam emails were caught.
+- Changing the model, its wording, the threshold or how email text is read makes these scores out of date, and there is no second final test.
+- Next is phase 3, Gmail. Two known weaknesses matter there: hostile text can sway the model (`docs/RESULTS.md`), and a 25 MB email
+  made of tiny headers takes about 14 seconds to read (`docs/ARCHITECTURE.md`).
