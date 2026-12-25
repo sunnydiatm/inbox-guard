@@ -5,10 +5,11 @@ more likely it found one than the other. It gets no tools, and its reply is only
 used as that number. Errors and reasons are fixed text and never hold any of an email.
 
 There are two forms of the step. `check_model` raises if the model can't be used or the
-email can't be read, for scoring, where hiding that would let a run pass that measured
-nothing. `check_model_or_keep` is for the app, where the email then stays in the inbox.
-The app also has to call `require_model` when it starts, so that the user hears of a
-problem.
+email can't be read. Scoring needs that, as hiding it would let a run pass that measured
+nothing. So does the app, in guard.py, which leaves such an email in the inbox and tries
+again. `check_model_or_keep` has no opinion instead, which looks the same as an email
+that the model did judge, so its result must not be recorded as final. The app also
+has to call `require_model` when it starts, so that the user hears of a problem.
 """
 
 import http.client
@@ -260,7 +261,7 @@ def check_model(raw: bytes) -> Decision | None:
 
 
 def check_model_or_keep(raw: bytes) -> Decision | None:
-    """The same step for the app, which has no opinion where the other one raises."""
+    """The same step, with no opinion where the other one raises. It hides an outage."""
     try:
         return check_model(raw)
     except (ModelError, UnreadableEmail):

@@ -49,7 +49,7 @@ def uses_model(filter_email: Callable[[bytes], Decision]) -> bool:
 _no_lists = partial(check_lists, Lists())
 
 # These are for scoring, so they use the form of the model step that raises if the model
-# can't be used. The app must use check_model_or_keep instead.
+# can't be used. The app builds its own filter in guard.py, with the user's lists.
 FILTERS: dict[str, Callable[[bytes], Decision]] = {
     "keep-everything": keep_everything,
     "lists": first_sure(_no_lists),
