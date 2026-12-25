@@ -329,7 +329,7 @@ def test_empty_lists_never_filter_or_keep_anything():
 
 @pytest.mark.parametrize("piece", ["a", "<", '"', "(", "a@b.c,", "\r\n ", "\x00"])
 def test_a_very_long_header_is_quick_and_does_not_hide_a_block(piece):
-    long = piece * (150_000 // len(piece))  # all together below MAX_HEADERS
+    long = piece * (60_000 // len(piece))  # all together below MAX_HEADERS
     started = time.monotonic()
     lines = [GMAIL + long, f"X-Long: {long}", f"From: {long}", f"From: {ANA}"]
     assert verdict(Lists(blocked=[ANA]), *lines) is Verdict.FILTER

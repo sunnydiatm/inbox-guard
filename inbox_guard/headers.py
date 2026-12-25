@@ -7,7 +7,7 @@ from email.errors import MessageError
 from email.header import decode_header
 
 # How much header text the lists and the header signals read. Honest mail has far less.
-MAX_HEADERS = 500_000
+MAX_HEADERS = 200_000
 MAX_TEXT_BYTES = 2_000  # of a header that is decoded, as a hostile one can be long
 
 # Python can decode these, but they aren't for email. The first two are for domain names
