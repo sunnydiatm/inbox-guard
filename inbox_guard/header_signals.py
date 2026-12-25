@@ -8,7 +8,7 @@ header, so this step never keeps an email. Reasons are fixed text.
 import re
 
 from inbox_guard.decision import Decision, Verdict
-from inbox_guard.headers import decoded_text, headers, is_reply
+from inbox_guard.headers import decoded_text, headers, is_reply, limited_headers
 
 # Characters with no width, inside a word of plain Latin letters. Joiners, soft hyphens
 # and direction marks aren't here, because some languages and emoji need them.
@@ -30,8 +30,11 @@ _LOOK_ALIKES = frozenset(
 
 def check_headers(raw: bytes) -> Decision | None:
     """FILTER if the subject or the sender's name is disguised, otherwise None."""
+    top, complete = limited_headers(raw)
+    if not complete:
+        return None  # what wasn't read could show that this is a reply
     found: dict[str, bytes] = {}
-    for name, value in headers(raw):
+    for name, value in headers(top):
         found.setdefault(name, value)
     # A friend may answer or forward a disguised email, to ask whether it is real.
     if is_reply(found):

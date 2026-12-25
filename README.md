@@ -21,7 +21,6 @@ Work in progress. The filter has its three steps. The app can sign in to Gmail a
 - The third step: a local model in Ollama. It filters an email if the model finds junk at least about 4.5 times as likely as wanted. Replies
   are skipped here too. If Ollama is off when a filter is scored, the score isn't valid.
 - Signing in to Gmail, and a client that reads the inbox. It asks Google for permission to read only, so it can't change anything.
-
 - Moving filtered email out of the inbox, and undoing that, **against a fake mailbox in the tests only**. Decisions, your lists and the
   undo history are kept in a database on your computer, without email text. Watch-only is the default: it records decisions and
   moves nothing. There is no command to switch moving on.

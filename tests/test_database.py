@@ -44,8 +44,9 @@ def test_only_the_user_can_read_it(tmp_path):
     assert set(files.values()) == {0o600}
 
 
-def test_a_commit_is_on_the_disk_before_the_app_goes_on(db, tmp_path):
-    survive_power_cuts(db)
+def test_a_commit_is_on_the_disk_before_the_app_goes_on(monkeypatch, tmp_path):
+    monkeypatch.setattr(Database, "_survive_power_cuts", survive_power_cuts)
+    db = Database()
 
     def pragma(name):
         return db._db.execute(f"PRAGMA {name}").fetchone()[0]
@@ -62,7 +63,8 @@ def test_a_commit_is_on_the_disk_before_the_app_goes_on(db, tmp_path):
     db._db.close()
     db._db = sqlite3.connect(tmp_path / "other", factory=Refuses)
     with pytest.raises(sqlite3.OperationalError):
-        survive_power_cuts(db)
+        db._survive_power_cuts()
+    db.close()
 
 
 @pytest.mark.parametrize("version", [0, database.VERSION + 1, -1])

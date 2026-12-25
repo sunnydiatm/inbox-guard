@@ -359,6 +359,10 @@ for _name in (
     "start_undo",
     "set_state",
     "moving_is_on",
+    "forget_try",
+    "next_new",
+    "last_judged",
+    "lists",
 ):
     setattr(SteppedDatabase, _name, _stepped(_name))
 
@@ -460,7 +464,7 @@ def run_history(tmp_path, seed, chances, *, late=False, length=25):
         assert all(
             message_id in records
             for message_id, labels in world.labels.items()
-            if INBOX in labels and message_id not in world.touched
+            if INBOX in labels and message_id not in world.put_in
         ), "an email in the inbox was missed"
         check_settled(world, app, records, strict=not late)
         for message_id in records:
@@ -624,7 +628,12 @@ def test_an_email_put_back_by_hand_after_a_crash_is_not_moved_again(world, step)
 
 
 def test_a_model_that_keeps_going_down_is_never_a_final_decision(world):
-    """It is up when a round starts, and down when the email's turn comes."""
+    """It is up when a round starts, and down when the email's turn comes.
+
+    It is still down when the app checks it. If it were up again by then, the app
+    couldn't tell this from an email that breaks the model. The try would count, and
+    after 3 of them the email would stay in the inbox for good.
+    """
     world.switch(True)
     world.arrive(JUNK)
     db, app = world.open()
