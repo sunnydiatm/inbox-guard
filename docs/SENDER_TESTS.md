@@ -60,8 +60,8 @@ It prints only the labels that fit, with counts, and nothing from the email. Loo
   - "no pass: header.from isn't the From domain" is then expected, and **doesn't mean that the app is safe**. The text names `example.com`, and
     the From address of this test is at another domain. A real attacker would make them match.
   - 'no pass: "dmarc" is there too often' means that the app noticed the text and refused it.
-  - 'the word "dmarc" is also outside of dmarc results and ARC comments', without `dmarc=pass`, means that Gmail kept the text but quoted it, so
-    it did no harm.
+  - 'the word "dmarc" is also outside of dmarc results and ARC comments', without `dmarc=pass`, means that Gmail kept the text, but not as a
+    result of its own.
   - "no pass: Gmail's result can't be read" means that the text broke the form of the header, so the app refused it.
   - "a quote mark in ...", "a backslash anywhere" and "a result with loose text" show how Gmail wrote the text.
 - **8:** also the labels about folded lines. "MAY BE ADDED BY THE SENDER" is a strong sign.

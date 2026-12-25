@@ -243,11 +243,11 @@ def test_a_known_reason_is_no_alarm(check, reason):
 
 
 def test_mail_that_arrives_between_the_readings_is_no_alarm(check):
-    new = [added(f"x{n}") | {"id": "901"} for n in range(30)]
+    new = [added(f"x{n}") | {"id": "901"} for n in range(11)]
     old = added("y") | {"id": "900"}
     usual = ordinary(12)
     output = check(answers=[page(*usual), page(*usual, *new)])[1]
-    assert client(output) == {Client.LISTED: 12, Client.LATE: 30}
+    assert client(output) == {Client.LISTED: 12, Client.LATE: 11}
     assert answer(output) is Answer.FITS
     output = check(answers=[page(*usual), page(*usual, old)])[1]
     assert client(output) == {Client.LISTED: 12, Client.MISSED: 1}
@@ -269,6 +269,49 @@ def test_a_later_rescue_does_not_explain_an_older_entry(check):
         put("x", "SPAM") | removed("x", "INBOX"),
         removed("x", "SPAM") | put("x", "INBOX"),
     ]
+    output = check(*ordinary(12), *records)[1]
+    assert client(output) == {Client.LISTED: 12, Client.MISSED: 1}
+
+
+def test_rescued_mail_that_the_client_lists_does_not_fit(check):
+    rescue = removed("x", "SPAM")
+    asked = page(*ordinary(12), added("x"))
+    output = check(answers=[asked, page(*ordinary(12), added("x"), rescue)])[1]
+    assert client(output) == {Client.LISTED: 12, Client.RESCUED: 1}
+    assert answer(output) is Answer.UNCLEAR
+    later = page(*ordinary(12), added("x"), rescue | {"id": "901"})
+    assert answer(check(answers=[asked, later])[1]) is Answer.FITS
+
+
+def test_sent_mail_drafts_and_spam_are_not_missed(check):
+    sent = [added(f"x{n}", ["SENT", "INBOX"]) for n in range(30)]
+    replies = [added(f"y{n}", ["SENT"]) for n in range(30)]
+    others = [added(f"{x}{n}", [x]) for x in ("DRAFT", "SPAM") for n in range(30)]
+    full = page(*ordinary(12), *sent, *replies, *others)
+    output = check(answers=[page(*ordinary(12)), full])[1]
+    assert client(output) == {Client.LISTED: 12, Client.SENT: 60}
+    assert answer(output) is Answer.FITS
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        lambda x: [added(x, ["UNREAD"])],  # noted without the inbox
+        lambda x: [put(x, "INBOX")],  # only an entry, and no delivery
+        lambda x: [added(x) | {"id": "901"}],  # late
+        lambda x: [added(x), removed(x, "INBOX")],  # archived
+    ],
+)
+def test_usual_things_prevent_a_good_answer_only_if_there_are_many(check, records):
+    for count, expected in ((11, Answer.FITS), (12, Answer.UNCLEAR)):
+        more = [r for n in range(count) for r in records(f"x{n}")]
+        full = page(*ordinary(12), *more)
+        output = check(answers=[page(*ordinary(12)), full])[1]
+        assert answer(output) is expected
+
+
+def test_a_rescue_does_not_explain_an_entry_from_before_the_trash(check):
+    records = [added("x"), put("x", "INBOX"), put("x", "TRASH"), removed("x", "TRASH")]
     output = check(*ordinary(12), *records)[1]
     assert client(output) == {Client.LISTED: 12, Client.MISSED: 1}
 
@@ -361,6 +404,8 @@ def test_an_empty_mailbox(check):
     "odd",
     [
         {"history": [{"id": CANARY}]},
+        {"history": [{"messagesDeleted": [{"message": {"id": [CANARY]}}]}]},
+        {"history": [{"labelsAdded": {CANARY: CANARY}}]},
         {"history": CANARY},
         {"history": [CANARY]},
         {"history": [{"messagesAdded": [{}]}]},
@@ -379,6 +424,14 @@ def test_an_odd_reply_is_refused_without_showing_it(check, odd):
     code, output = check(answers=[page(), page(**odd)])
     assert code == 1
     assert output.endswith("\nFailed: Google's reply can't be read\n")
+
+
+@pytest.mark.parametrize(
+    "odd", [{"historyId": CANARY}, {"nextPageToken": f"{CANARY}\ud800"}]
+)
+def test_an_odd_page_shows_nothing(check, odd):
+    for answers in ([page(**odd)], [page(), page(**odd)]):
+        check(answers=answers)  # which looks for the word in the output
 
 
 @pytest.mark.parametrize("start", [None, CANARY, 7, "1" * 21])

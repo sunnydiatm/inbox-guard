@@ -61,12 +61,15 @@ class Client(StrEnum):
     MISSED = "came to the inbox, but MISSED BY THE CLIENT without a known reason"
     MAYBE = "not listed, and Gmail doesn't say clearly if it came to the inbox"
     EXCUSED = "not listed for a known reason: moved by the user, archived or deleted"
+    NO_INBOX = "not listed, and added without INBOX, as when a filter archives mail"
+    RESCUED = "LISTED BY THE CLIENT, though it was taken out of spam or trash"
+    SENT = "sent by the user, so left out"
     LATE = "arrived after the client's reading, so left out"
 
 
 class Answer(StrEnum):
     FITS = "The client's rule fits: it lists all new mail that this can judge."
-    DROPS = "THE RULE WOULD DROP ORDINARY MAIL: the client misses a lot of new mail."
+    DROPS = "THE RULE WOULD DROP ORDINARY MAIL: the client misses new mail."
     UNCLEAR = "There is too little to tell, or some are unclear. See the numbers above."
 
 
@@ -80,7 +83,9 @@ class _Window:
     put_in: dict[str, list[int]] = field(default_factory=dict, repr=False)
     taken_out: dict[str, int] = field(default_factory=dict, repr=False)  # of the inbox
     rescued: dict[str, int] = field(default_factory=dict, repr=False)  # spam or trash
-    binned: set[str] = field(default_factory=set, repr=False)  # or deleted
+    binned: dict[str, int] = field(default_factory=dict, repr=False)  # or deleted
+    sent: set[str] = field(default_factory=set, repr=False)
+    elsewhere: set[str] = field(default_factory=set, repr=False)  # spam, trash, drafts
     record_ids: dict[int, int] = field(default_factory=dict, repr=False)
 
 
@@ -128,6 +133,7 @@ def check_history(messages: int) -> str:
     for column in columns:
         column[History.TOO_OLD] = too_old
     compared, same_record = _compare(everything, asked, listed, newest)
+    moved = columns[0][History.MOVED]
     # A rescue after the end isn't seen, so mail could look unexplained.
     whole = not any(column[History.CUT_OFF] for column in columns)
     return "\n".join(
@@ -142,7 +148,7 @@ def check_history(messages: int) -> str:
             "",
             *(f"{compared[x]:6d}  {x}" for x in Client),
             "",
-            _answer(compared, same_record) if whole else Answer.UNCLEAR,
+            _answer(compared, same_record, moved) if whole else Answer.UNCLEAR,
         ]
     )
 
@@ -208,8 +214,12 @@ def _add_record(window: _Window, record: dict) -> None:
         message = item.get("message")
         kind = History.NO_LABELS
         if isinstance(message, dict) and "labelIds" in message:
-            inside = INBOX in _labels(message)
-            kind = History.IN_INBOX if inside else History.NOT_IN_INBOX
+            labels = _labels(message)
+            kind = History.IN_INBOX if INBOX in labels else History.NOT_IN_INBOX
+            if "SENT" in labels:
+                window.sent.add(_id(item))
+            elif INBOX not in labels and labels & {"SPAM", "TRASH", "DRAFT"}:
+                window.elsewhere.add(_id(item))
         window.added.setdefault(_id(item), (place, kind))
     for item in items_in(record, "labelsAdded"):
         # These are the labels that were added, not all of the message's. If they are
@@ -219,9 +229,9 @@ def _add_record(window: _Window, record: dict) -> None:
         if "labelIds" not in item or INBOX in _labels(item):
             window.put_in.setdefault(_id(item), []).append(place)
         if _labels(item) & {"SPAM", "TRASH"}:
-            window.binned.add(_id(item))
+            window.binned.setdefault(_id(item), place)
     for item in items_in(record, "messagesDeleted"):
-        window.binned.add(_id(item))
+        window.binned.setdefault(_id(item), place)
     for item in items_in(record, "labelsRemoved"):
         labels = _labels(item)
         if labels & {"SPAM", "TRASH"}:
@@ -290,8 +300,9 @@ def _explained(message_id: str, everything: _Window) -> bool:
     rescue = everything.rescued.get(message_id)
     if rescue is None:
         return False
-    # If it was in the inbox and left it before the rescue, the first entry is older.
-    return first is None or out is None or not first < out <= rescue
+    # An entry from before it left the inbox isn't the rescue.
+    left = (out, everything.binned.get(message_id))
+    return first is None or not any(x and first < x <= rescue for x in left)
 
 
 def _compare(
@@ -302,12 +313,21 @@ def _compare(
     same_record = 0
     for message_id, (place, kind) in (asked.added | everything.added).items():
         gone = message_id in everything.taken_out or message_id in everything.binned
+        entry = message_id in everything.put_in or message_id in asked.put_in
+        rescue = everything.rescued.get(message_id)
         arrived = everything.record_ids.get(place, 0)
-        if message_id in listed:
-            what = Client.LISTED
+        if message_id in everything.sent | asked.sent:
+            what = Client.SENT
+        elif message_id in listed:
+            # The client couldn't know of a rescue after its reading.
+            known = everything.record_ids.get(rescue, 0) <= newest
+            rescued = rescue is not None and known
+            what = Client.RESCUED if rescued else Client.LISTED
+        elif message_id in everything.elsewhere and not entry:
+            continue
         elif message_id not in asked.added and arrived > newest:
             what = Client.LATE
-        elif message_id in everything.put_in or message_id in asked.put_in:
+        elif entry:
             # The client would have left it out, even if it is gone by now.
             explained = _explained(message_id, everything)
             what = Client.EXCUSED if explained else Client.MISSED
@@ -319,7 +339,7 @@ def _compare(
             # In the second case Gmail gave it for the inbox, but without that label.
             what = Client.MAYBE
         else:
-            continue  # such as sent mail, or mail that went to spam
+            what = Client.NO_INBOX
         counts[what] += 1
         if what is Client.MISSED:
             windows = (everything, asked)
@@ -327,13 +347,18 @@ def _compare(
     return counts, same_record
 
 
-def _answer(counts: Counter[Client], same_record: int) -> Answer:
+def _answer(counts: Counter[Client], same_record: int, moved: int) -> Answer:
+    """`moved` is how many messages got INBOX without having been added here."""
     missed = counts[Client.MISSED]
     judged = counts[Client.LISTED] + missed
     if judged < ENOUGH:
         return Answer.UNCLEAR
     if same_record >= SAME_RECORD or missed * 2 >= judged:
         return Answer.DROPS
-    if missed or counts[Client.MAYBE]:
+    if missed or counts[Client.MAYBE] or counts[Client.RESCUED]:
+        return Answer.UNCLEAR
+    # Each of these is usual, but many could be new mail that Gmail notes differently.
+    usual = (counts[x] for x in (Client.NO_INBOX, Client.LATE, Client.EXCUSED))
+    if max(moved, *usual) >= counts[Client.LISTED]:
         return Answer.UNCLEAR
     return Answer.FITS
