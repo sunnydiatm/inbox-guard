@@ -78,7 +78,7 @@ class Record:
     verdict: str | None
     reason: str | None
     decided_at: str | None
-    move_started_at: str | None  # set before the first try, and never cleared
+    move_started_at: str | None  # set before the move, and never cleared
     undo_started_at: str | None
 
 
@@ -184,11 +184,18 @@ class Database:
         )
         return [_record(row) for row in rows]
 
+    def next_new(self) -> Record | None:
+        """The oldest message that was never tried."""
+        row = self._db.execute(
+            f"{_RECORD} WHERE state = 'waiting' AND attempts = 0 ORDER BY number"
+        ).fetchone()
+        return _record(row) if row else None
+
     def last_judged(self, *not_judged: str) -> str | None:
         """The newest message that could be read. The reasons given say it wasn't."""
         marks = ", ".join("?" * len(not_judged))
         row = self._db.execute(
-            "SELECT id FROM messages WHERE state != 'waiting' AND verdict NOT NULL "
+            "SELECT id FROM messages WHERE verdict NOT NULL "
             f"AND reason NOT IN ({marks}) ORDER BY number DESC LIMIT 1",
             not_judged,
         ).fetchone()
@@ -206,20 +213,12 @@ class Database:
         return self._update_waiting(message_id, "tries = tries - 1")
 
     def leave(self, message_id: str, decision: Decision) -> bool:
-        """LEFT, or LEAVING if the app ever tried to move it."""
-        return self._update_waiting(
-            message_id,
-            "state = iif(move_started_at IS NULL, 'left', 'leaving'), " + _DECISION,
-            **_decision(decision),
-        )
+        return self._decide(message_id, State.LEFT, decision)
 
     def start_move(self, message_id: str, decision: Decision) -> bool:
         """This comes before the change in the mailbox, so that it can be undone."""
-        return self._update_waiting(
-            message_id,
-            "state = 'moving', move_started_at = coalesce(move_started_at, :now), "
-            + _DECISION,
-            **_decision(decision),
+        return self._decide(
+            message_id, State.MOVING, decision, ", move_started_at = :now"
         )
 
     def start_undo(self, message_id: str) -> None:
@@ -235,6 +234,17 @@ class Database:
             self._db.execute(
                 "UPDATE messages SET state = ? WHERE id = ?", (state, message_id)
             )
+
+    def _decide(self, message_id, state: State, decision: Decision, more="") -> bool:
+        return self._update_waiting(
+            message_id,
+            "state = :state, verdict = :verdict, reason = :reason, decided_at = :now"
+            + more,
+            state=state,
+            verdict=decision.verdict,
+            reason=decision.reason,
+            now=_now(),
+        )
 
     def _update_waiting(self, message_id: str, changes: str, **values: str) -> bool:
         with self._db:
@@ -281,13 +291,6 @@ class Database:
             "SELECT value FROM settings WHERE name = ?", (name,)
         ).fetchone()
         return row[0] if row else None
-
-
-_DECISION = "verdict = :verdict, reason = :reason, decided_at = :now"
-
-
-def _decision(decision: Decision) -> dict[str, str]:
-    return {"verdict": decision.verdict, "reason": decision.reason, "now": _now()}
 
 
 def _refuse_link(path: Path) -> None:

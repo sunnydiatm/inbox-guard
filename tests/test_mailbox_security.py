@@ -391,7 +391,7 @@ def test_a_stuck_program_costs_no_email_its_tries(db, tmp_path, monkeypatch):
     other = Database(tmp_path / "app")
     with other.change_lock():
         for _ in range(5):
-            assert guard.check_mail()[Outage.DATABASE] == 1
+            assert guard.check_mail()[Outage.BUSY] == 1
     other.close()
     assert db.get("m1").tries == 0
     guard.check_mail()

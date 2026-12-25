@@ -345,22 +345,11 @@ def test_an_email_that_can_never_be_read_ends_once_others_can(app, monkeypatch):
     assert app.guard.check_mail() == {}
 
 
-def test_a_failed_move_that_did_not_take_effect_is_tried_again(app):
+def test_a_failed_move_is_not_tried_again(app):
     app.mailbox.arrive("m1", JUNK)
     app.mailbox.fail("write")
-    app.guard.check_mail()
-    assert (app.labels(), app.state()) == ({INBOX}, State.WAITING)
-    app.guard.check_mail()
-    assert (app.labels(), app.state()) == ({APP_LABEL}, State.MOVED)
-
-
-def test_a_move_that_always_fails_ends_in_the_inbox(app):
-    app.mailbox.arrive("m1", JUNK)
-    app.mailbox.fail("write", times=99)
-    for _ in range(MAX_TRIES + 2):
-        app.guard.check_mail()
-    assert (app.labels(), app.state()) == ({INBOX}, State.LEFT)
-    assert len(app.mailbox.writes()) == MAX_TRIES
+    settle(app, State.LEFT, {INBOX})
+    assert len(app.mailbox.writes()) == 1
 
 
 def test_a_failed_move_that_did_take_effect_is_recorded_as_moved(app):
@@ -373,11 +362,11 @@ def test_a_failed_move_that_did_take_effect_is_recorded_as_moved(app):
 
 
 def time_out(app):
-    """The first try to move it fails, and Gmail does it only later."""
+    """The request to move it fails, and Gmail does it only later."""
     app.mailbox.arrive("m1", JUNK)
     app.mailbox.fail("write", "late")
     app.guard.check_mail()
-    assert (app.labels(), app.state()) == ({INBOX}, State.WAITING)
+    assert (app.labels(), app.state()) == ({INBOX}, State.LEAVING)
 
 
 def settle(app, state, labels):
@@ -387,60 +376,28 @@ def settle(app, state, labels):
     assert app.guard.check_mail() == {}
 
 
-@pytest.mark.parametrize("late", ["before the next try", "after the next try"])
-@pytest.mark.parametrize("why", ["keep", "watch-only", "filter fails"])
-def test_a_late_move_is_put_back_if_it_should_stay(app, late, why):
-    time_out(app)
-    if why == "keep":
-        app.filter = lambda raw: KEPT
-    elif why == "watch-only":
-        app.switch_moving_off()
-    else:
-        app.filter = lambda raw: simple_filter(BROKEN)
-        app.guard.check_mail()
-    if late == "before the next try":
-        app.mailbox.happen_late()
-    app.guard.check_mail()
-    app.mailbox.happen_late()
-    settle(app, State.LEFT, {INBOX})
-
-
-def test_a_late_move_is_put_back_if_the_email_can_no_longer_be_read(app, monkeypatch):
-    app.mailbox.arrive("known", GOOD)
-    time_out(app)
-    read = app.mailbox.read
-
-    def fail_on_one(message_id):
-        if message_id == "m1":
-            raise MailboxError("refused")
-        return read(message_id)
-
-    monkeypatch.setattr(app.mailbox, "read", fail_on_one)
-    app.guard.check_mail()
-    app.guard.check_mail()
-    assert app.state() is State.LEAVING
-    app.mailbox.happen_late()
-    settle(app, State.LEFT, {INBOX})
-    assert app.db.get("m1").reason == GAVE_UP.reason
-
-
-def test_a_late_move_before_the_next_try_is_recorded(app):
+def test_a_late_move_is_recorded_and_can_be_undone(app):
     time_out(app)
     app.mailbox.happen_late()
-    app.guard.check_mail()
+    settle(app, State.MOVED, {APP_LABEL})
     assert len(app.mailbox.writes()) == 1
-    settle(app, State.MOVED, {APP_LABEL})
-
-
-def test_a_late_move_after_the_last_try_is_recorded(app):
-    app.mailbox.arrive("m1", JUNK)
-    app.mailbox.fail("write", "late", times=MAX_TRIES)
-    for _ in range(MAX_TRIES):
-        app.guard.check_mail()
-    assert (app.labels(), app.state()) == ({INBOX}, State.LEAVING)
-    app.mailbox.happen_late()
-    settle(app, State.MOVED, {APP_LABEL})
     assert app.guard.undo("m1") is Undo.IN_INBOX
+
+
+def test_a_late_move_is_put_back_if_moving_was_switched_off(app):
+    time_out(app)
+    app.switch_moving_off()
+    app.mailbox.happen_late()
+    settle(app, State.LEFT, {INBOX})
+
+
+def test_a_late_move_that_the_user_reversed_is_not_repeated(app):
+    time_out(app)
+    app.mailbox.happen_late()
+    app.mailbox.user_adds("m1", INBOX)
+    app.mailbox.user_removes("m1", APP_LABEL)
+    settle(app, State.LEFT, {INBOX})
+    assert len(app.mailbox.writes()) == 1
 
 
 def test_a_late_move_after_an_unknown_outcome_is_recorded(app):
@@ -616,14 +573,6 @@ def test_an_undo_that_fails_is_finished_later(moved, method, when):
     settle(moved, State.UNDONE, {INBOX, "UNREAD"})
 
 
-def test_an_undo_during_the_next_try_wins(app):
-    app.mailbox.arrive("m1", JUNK)
-    app.mailbox.fail("write")
-    app.guard.check_mail()
-    app.mailbox.during["read"] = lambda: app.guard.undo("m1")
-    settle(app, State.UNDONE, {INBOX})
-
-
 def test_an_undo_waits_for_a_move_that_is_under_way(app):
     app.mailbox.arrive("m1", JUNK)
     results, threads = [], []
@@ -750,6 +699,32 @@ def test_an_undo_right_after_a_crash_at_any_step_of_a_move(app):
         app.guard.check_mail()
         if result is Undo.IN_INBOX:
             assert app.labels(message_id) == {INBOX}
+
+
+@pytest.mark.parametrize("moving_on", [True, False])
+def test_a_crash_at_any_step_of_settling_a_late_move(app, moving_on):
+    def prepare(message_id):
+        if not app.db.moving_is_on():
+            app.switch_moving_on()
+        app.mailbox.arrive(message_id, JUNK)
+        app.mailbox.fail("write", "late")
+        app.guard.check_mail()
+        assert app.state(message_id) is State.LEAVING
+        app.mailbox.happen_late()
+        if not moving_on:
+            app.switch_moving_off()
+
+    def two_rounds(_):
+        app.guard.check_mail()
+        app.guard.check_mail()
+
+    end = (State.MOVED, {APP_LABEL}) if moving_on else (State.LEFT, {INBOX})
+    for message_id in crash_everywhere(app, two_rounds, prepare):
+        two_rounds(message_id)
+        assert (app.state(message_id), app.labels(message_id)) == end
+        assert app.guard.undo(message_id) is Undo.IN_INBOX
+        two_rounds(message_id)
+        assert app.state(message_id) is State.UNDONE
 
 
 def test_a_crash_at_any_step_of_an_undo(app):
