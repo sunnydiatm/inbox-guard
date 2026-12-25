@@ -32,7 +32,11 @@ LOCKED_SECONDS = 5  # how long to wait for another program that holds a lock
 MOVING = "moving mail"  # the name of the setting
 MOVING_ON = "switched on by the user"  # the only value that ends watch-only
 
-_TABLES = """
+# Raise it with every change to the tables. The app refuses a file with another one.
+VERSION = 1
+
+_TABLES = f"""
+BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS messages (
     number INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -54,6 +58,8 @@ CREATE TABLE IF NOT EXISTS addresses (
     PRIMARY KEY (list, address)
 );
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);
+PRAGMA user_version = {VERSION};
+COMMIT;
 """
 
 
@@ -85,6 +91,10 @@ class Record:
 _RECORD = f"SELECT {', '.join(Record.__dataclass_fields__)} FROM messages"
 
 
+class WrongVersion(sqlite3.DatabaseError):
+    """The file was made by an older or a newer version of the app."""
+
+
 class LockTimeout(Exception):
     """Another program is changing a message, and takes too long."""
 
@@ -106,11 +116,24 @@ class Database:
             with suppress(FileNotFoundError):  # a side file can vanish at any time
                 path.chmod(0o600)
         self._db = sqlite3.connect(self._folder / FILE, timeout=LOCKED_SECONDS)
+        is_new = self._check_version()
         self._survive_power_cuts()
-        self._db.executescript(_TABLES)
+        if is_new:
+            self._db.executescript(_TABLES)
 
     def close(self) -> None:
         self._db.close()
+
+    def _check_version(self) -> bool:
+        """Whether the file is still empty. This writes nothing."""
+        self._db.execute("BEGIN")  # as another program may just be filling it
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        tables = self._db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+        self._db.rollback()
+        is_new = version == tables == 0
+        if version != VERSION and not is_new:
+            raise WrongVersion("the database is from another version of the app")
+        return is_new
 
     def _survive_power_cuts(self) -> None:
         """Make sure that a commit is on the disk before the app acts on it.
@@ -191,15 +214,15 @@ class Database:
         ).fetchone()
         return _record(row) if row else None
 
-    def last_judged(self, *not_judged: str) -> str | None:
-        """The newest message that could be read. The reasons given say it wasn't."""
+    def last_judged(self, *not_judged: str) -> list[str]:
+        """The newest messages that could be read. The reasons given say one wasn't."""
         marks = ", ".join("?" * len(not_judged))
-        row = self._db.execute(
+        rows = self._db.execute(
             "SELECT id FROM messages WHERE verdict NOT NULL "
-            f"AND reason NOT IN ({marks}) ORDER BY number DESC LIMIT 1",
+            f"AND reason NOT IN ({marks}) ORDER BY number DESC LIMIT 3",
             not_judged,
-        ).fetchone()
-        return row[0] if row else None
+        )
+        return [row[0] for row in rows]
 
     # These four change only a message that is still waiting.
     # They return whether it was.

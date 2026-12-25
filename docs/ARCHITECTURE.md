@@ -28,7 +28,8 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
   delete or send. So far there is the interface (`mailbox.py`) and a fake for the tests, and no Gmail client.
 - **Database:** a local SQLite file of decisions, lists and undo history, kept outside the repo in
   `~/Library/Application Support/inbox-guard/`. Only the user can read the folder and its files. A decision holds the message id,
-  verdict, fixed reason and times. Only the lists hold addresses.
+  verdict, fixed reason and times. Only the lists hold addresses. The app refuses a file from another version of itself, and leaves it
+  as it is.
 - **Chat:** a web page served only to this computer. The model turns a request into one of a fixed set of commands, and code runs it.
 
 ## One round of the guard
@@ -56,13 +57,14 @@ email, it is final as "left" or "undone" only after a later round has read its l
 is recorded if moving is still on. Otherwise it is put back, and the round after that looks once more. A move that
 takes effect even later than this isn't noticed, but the user can still undo it.
 
-**Errors:** an email gets 3 tries, one in each round, and then stays in the inbox for good. If the mailbox or the model fails, the app checks
-whether it works otherwise: it reads an email it could read before, or asks the model about a made-up text. If
-that fails too, it is an outage. The round ends, says so, and the try doesn't count. The model is asked only once in a round, as an answer
-can take a minute, so a second failure of the model in a round ends it too. A database or a list that can't be used is an outage as well.
-An email could cause an outage itself, each time. So before the first of the second tries, the app checks that everything works, and
-that try counts, unless the database failed. Those that were tried least go first, so each email gets its turn. If no email could ever
-be read, the app can't tell whose problem it is, and waits.
+**Errors:** an email gets 3 tries, one in each round, and then stays in the inbox for good. After an error of the mailbox or the model,
+the app finds out whose problem it is: it reads up to 3 emails that it could read before, or asks the model about a made-up text. If that
+works, the try counts and the round goes on. If not, it is an outage: the round ends, says so, and the try doesn't count. A database or
+a list that can't be used is an outage as well. If the database can't even record that a try doesn't count, that is done in the next round.
+
+The model is asked about the made-up text at most 5 times in a round. After that, an email that fails in the model waits without
+losing a try, and no more second tries start in that round. New mail always goes first. If no email could ever be read, the app can't
+tell whose problem it is, and waits.
 
 Settling a move or an undo has no limit, but costs one attempt in each round.
 
@@ -72,7 +74,9 @@ label, there is nothing to do. A lock keeps an undo and a move from mixing, also
 a round to end, and gives up after 5 seconds if a change by another program takes too long. Trying again is safe.
 
 **Known limits:** an email that still waits, for example because the model is off, is judged later even if the user archived it and
-moved it back to the inbox meanwhile. An undo works then too. A folder above the app's own can pass on a macOS access list that lets others read the files. Deleting a lock file by
+moved it back to the inbox meanwhile. An undo works then too. An email that takes the model down each time is never given up, and ends
+each round in which it is tried, after the new mail. A change to a list counts from the next round. The later round that looks for a
+late move can come only moments after the move, for example after a restart, and then misses one that is later still. A folder above the app's own can pass on a macOS access list that lets others read the files. Deleting a lock file by
 hand while the app runs makes its lock useless.
 
 ## Safety

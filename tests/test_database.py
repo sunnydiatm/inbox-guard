@@ -8,7 +8,9 @@ from inbox_guard import database
 from inbox_guard.database import MOVING, MOVING_ON, Database, State
 from inbox_guard.decision import Decision, Verdict
 
-REAL_FOLDER = database.FOLDER  # read before conftest.py replaces it
+# Read before conftest.py replaces them
+REAL_FOLDER = database.FOLDER
+survive_power_cuts = Database._survive_power_cuts
 JUNK = Decision(Verdict.FILTER, "a reason")
 
 
@@ -43,6 +45,8 @@ def test_only_the_user_can_read_it(tmp_path):
 
 
 def test_a_commit_is_on_the_disk_before_the_app_goes_on(db, tmp_path):
+    survive_power_cuts(db)
+
     def pragma(name):
         return db._db.execute(f"PRAGMA {name}").fetchone()[0]
 
@@ -58,7 +62,19 @@ def test_a_commit_is_on_the_disk_before_the_app_goes_on(db, tmp_path):
     db._db.close()
     db._db = sqlite3.connect(tmp_path / "other", factory=Refuses)
     with pytest.raises(sqlite3.OperationalError):
-        db._survive_power_cuts()
+        survive_power_cuts(db)
+
+
+@pytest.mark.parametrize("version", [0, database.VERSION + 1, -1])
+def test_a_file_from_another_version_is_refused_unchanged(db, version):
+    db.add_new(["m1"], "1")
+    db._db.execute("PRAGMA journal_mode = WAL")
+    db._db.execute(f"PRAGMA user_version = {version}")
+    db.close()
+    before = (database.FOLDER / database.FILE).read_bytes()
+    with pytest.raises(database.WrongVersion, match="another version of the app"):
+        Database()
+    assert (database.FOLDER / database.FILE).read_bytes() == before
 
 
 def test_only_one_round_at_a_time(db):
@@ -87,8 +103,8 @@ def test_a_known_message_is_not_reset(db):
     db.leave("m1", JUNK)
     db.add_new(["m1", "m2"], "2")
     assert db.get("m1").state is State.LEFT
-    assert db.last_judged() == "m1"
-    assert db.last_judged(JUNK.reason) is None
+    assert db.last_judged() == ["m1"]
+    assert db.last_judged(JUNK.reason) == []
     assert [record.id for record in db.unfinished()] == ["m2"]
 
 

@@ -77,6 +77,7 @@ def kill_at_line(number):
 def main():
     action, folder, mailbox, number, delay = sys.argv[1:]
     db = Database(Path(folder))
+    db._db.execute("PRAGMA synchronous = OFF")  # only a power cut needs it
     app = Guard(
         FileMailbox(mailbox, float(delay)), db, lambda _: FILTERED, lambda: True
     )

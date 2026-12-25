@@ -7,7 +7,15 @@ import pytest
 from inbox_guard import database, guard, local_model
 from inbox_guard.database import MOVING, MOVING_ON, Database, State
 from inbox_guard.decision import Decision, Verdict
-from inbox_guard.guard import GAVE_UP, GONE, MAX_TRIES, Guard, Outage, Undo
+from inbox_guard.guard import (
+    GAVE_UP,
+    GONE,
+    MAX_TRIES,
+    MODEL_CHECKS,
+    Guard,
+    Outage,
+    Undo,
+)
 from inbox_guard.mailbox import APP_LABEL, INBOX, SPAM, TRASH, MailboxError
 from tests.fake_mailbox import FakeMailbox
 
@@ -88,19 +96,6 @@ def watching():
 def app(watching):
     watching.switch_moving_on()
     return watching
-
-
-# One check of the model in each round
-
-
-def test_the_model_is_asked_once_a_round_when_many_emails_fail(app):
-    app.filter = model_off
-    for number in range(6):
-        app.mailbox.arrive(f"m{number}", JUNK)
-    for number in range(1, 40):
-        app.guard.check_mail()
-        assert app.probes <= number
-    assert app.db.unfinished() == []
 
 
 # What counts as new
@@ -278,23 +273,39 @@ def test_an_email_that_fails_while_the_model_works_counts(app):
     assert app.db.get("m1").tries == 1
 
 
-def test_an_email_that_always_breaks_the_model_ends_and_blocks_no_other(app):
+def test_many_emails_that_fail_in_the_model_hold_up_no_other_mail(app):
+    app.filter = lambda raw: model_off(raw) if raw == BROKEN else simple_filter(raw)
+    for number in range(8):
+        app.mailbox.arrive(f"bad{number}", BROKEN)
+    app.mailbox.arrive("m1", JUNK)
+    seen = app.guard.check_mail()
+    assert app.state("m1") is State.MOVED
+    assert not set(seen) & set(Outage)
+    rounds = 1
+    while app.db.unfinished():
+        app.guard.check_mail()
+        rounds += 1
+        assert app.probes <= rounds * MODEL_CHECKS and rounds < 10
+    assert app.db.get("bad7").reason == GAVE_UP.reason
+
+
+def test_an_email_that_takes_the_model_down_blocks_no_other(app):
     def breaks(raw):
         if raw == BROKEN:
             app.model_works = False
-            raise local_model.ModelError(local_model.Problem.UNREACHABLE)
+            model_off(raw)
         return simple_filter(raw)
 
     app.filter = breaks
     app.mailbox.arrive("bad", BROKEN)
-    for number in range(MAX_TRIES + 2):  # the first doesn't count
+    app.mailbox.arrive("m0", JUNK)
+    for number in range(1, MAX_TRIES + 2):
         app.model_works = True  # it has restarted meanwhile
+        assert app.guard.check_mail()[Outage.MODEL] == 1
         app.mailbox.arrive(f"m{number}", JUNK)
-        app.guard.check_mail()
-        if number:
-            assert app.state(f"m{number}") is State.MOVED
-    assert app.db.get("m0").state is State.MOVED
-    assert app.db.get("bad").reason == GAVE_UP.reason
+        assert number == 1 or app.state(f"m{number - 1}") is State.MOVED
+    assert app.state("m0") is State.MOVED
+    assert (app.db.get("bad").state, app.db.get("bad").tries) == (State.WAITING, 0)
 
 
 def test_a_mailbox_outage_costs_no_tries(app):
@@ -323,6 +334,23 @@ def test_an_outage_of_one_request_costs_no_tries(app, known, method):
     assert {record.tries for record in app.db.unfinished()} == {0}
     app.mailbox.failures.clear()
     assert app.guard.check_mail() == {State.MOVED: 4}
+
+
+def test_known_emails_that_can_no_longer_be_read_are_no_outage(app, monkeypatch):
+    for number in range(3):
+        app.mailbox.arrive(f"known{number}", GOOD)
+    app.guard.check_mail()
+    read = app.mailbox.read
+
+    def fail_on_most(message_id):
+        if message_id != "known0":
+            raise MailboxError("refused")
+        return read(message_id)
+
+    monkeypatch.setattr(app.mailbox, "read", fail_on_most)
+    app.mailbox.arrive("m1", JUNK)
+    assert app.guard.check_mail() == {State.WAITING: 1}
+    assert app.db.get("m1").tries == 1
 
 
 def test_an_email_that_can_never_be_read_ends_once_others_can(app, monkeypatch):
@@ -472,6 +500,21 @@ def test_a_locked_database_moves_nothing(app, monkeypatch):
     app.filter = simple_filter
     app.guard.check_mail()
     assert app.state() is State.MOVED
+
+
+def test_a_locked_database_costs_no_tries(app, monkeypatch):
+    monkeypatch.setattr(database, "LOCKED_SECONDS", 0)
+    app.restart()
+    other = sqlite3.connect(database.FOLDER / database.FILE)
+    app.filter = lambda raw: other.execute("BEGIN IMMEDIATE") and FILTERED
+    app.mailbox.arrive("m1", JUNK)
+    for _ in range(MAX_TRIES + 2):
+        assert app.guard.check_mail()[Outage.DATABASE] == 1
+        other.rollback()
+    other.close()
+    app.filter = simple_filter
+    app.guard.check_mail()
+    assert (app.state(), app.db.get("m1").tries) == (State.MOVED, 1)
 
 
 def test_a_database_that_is_locked_after_the_move_is_settled_later(app, monkeypatch):

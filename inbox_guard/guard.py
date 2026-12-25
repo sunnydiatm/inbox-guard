@@ -35,6 +35,7 @@ from inbox_guard.mailbox import (
 log = logging.getLogger(__name__)
 
 MAX_TRIES = 3  # for one email. A try that an outage spoiled doesn't count
+MODEL_CHECKS = 5  # in one round, as each can take a while
 GAVE_UP = Decision(Verdict.UNSURE, "it could not be checked")
 GONE = Decision(Verdict.UNSURE, "it was deleted before it was checked")
 
@@ -84,7 +85,8 @@ class Guard:
         self._database = database
         self._filter = filter_email or self._all_steps
         self._model_works = model_works
-        self._model_checked = False  # in this round
+        self._model_checks = 0  # in this round
+        self._spoiled: list[str] = []  # emails with a try that has to be taken back
         self._lists = Lists()  # each round loads them
 
     def _all_steps(self, raw: bytes) -> Decision:
@@ -111,6 +113,7 @@ class Guard:
         return seen
 
     def _round(self, seen: Counter[str]) -> Outage | None:
+        self._take_back_tries()  # if the database was locked in the last round
         if outage := self._list_new(seen):
             return outage
         second_tries = []
@@ -128,20 +131,16 @@ class Guard:
                 self._report(record.id, seen)
         # Loaded once, so that a broken list is an outage and not each email's fault.
         self._lists = self._database.lists()
-        self._model_checked = False
-        checked = False  # whether everything works, before the first second try
-        while (record := self._database.next_new()) or second_tries:
-            all_worked = False
+        self._model_checks = 0
+        while (record := self._database.next_new()) or (
+            second_tries and self._model_checks < MODEL_CHECKS
+        ):
             if not record:
                 # New mail may have come in, and it goes before second tries.
                 if outage := self._list_new(seen):
                     return outage
                 record = self._database.next_new() or second_tries.pop(0)
-                if record.attempts and not checked:
-                    if outage := self._outage():
-                        return outage
-                    checked = all_worked = True
-            outage = self._try(record, all_worked)
+            outage = self._try(record)
             self._report(record.id, seen)
             if outage:
                 return outage
@@ -169,12 +168,11 @@ class Guard:
 
     # Judging
 
-    def _try(self, record: Record, all_worked: bool) -> Outage | None:
+    def _try(self, record: Record) -> Outage | None:
         """Judge one email. An error leaves it for another try, or for good.
 
-        An outage that an error reveals ends the round, and the try doesn't count. But
-        an email could cause the outage itself, each time. So the try does count if
-        everything had just worked.
+        After an error, the app finds out if it is an outage. An outage ends the round,
+        and the try doesn't count.
         """
         if record.tries >= MAX_TRIES:  # the program died during the last one
             self._database.leave(record.id, GAVE_UP)
@@ -197,53 +195,43 @@ class Guard:
             failed = Exception
         if not failed:
             return None
-        outage = None
+        outage, counts = None, True
         if failed is MailboxError:
-            # Without another email to read, nothing shows whose problem it is.
-            known = self._known_email()
-            outage = self._mailbox_outage(known) if known else Outage.MAILBOX
-            all_worked = all_worked and known is not None
+            outage = None if self._reading_works() else Outage.MAILBOX
         elif failed is local_model.ModelError:
-            outage = self._model_outage()
-        elif failed is not Exception:
-            outage = Outage.BUSY if failed is LockTimeout else Outage.DATABASE
-            all_worked = False
-        if outage and not all_worked:
-            self._database.forget_try(record.id)
+            if self._model_checks < MODEL_CHECKS:
+                self._model_checks += 1
+                outage = None if self._model_works() else Outage.MODEL
+            else:
+                counts = False  # nothing shows whose problem it is
+        elif failed is LockTimeout:
+            outage = Outage.BUSY
+        elif failed is sqlite3.OperationalError:
+            outage = Outage.DATABASE
+        if outage or not counts:
+            self._spoiled.append(record.id)
+            self._take_back_tries()
         elif record.tries + 1 >= MAX_TRIES:
             self._database.leave(record.id, GAVE_UP)
         return outage
 
-    def _model_outage(self) -> Outage | None:
-        """Asks the model at most once in a round, as each question can take a minute.
+    def _take_back_tries(self) -> None:
+        while self._spoiled:
+            self._database.forget_try(self._spoiled[-1])
+            self._spoiled.pop()
 
-        After that, an error can't be told from an outage, so it is taken for one.
+    def _reading_works(self) -> bool:
+        """Whether an email that could be read before can be read now.
+
+        If there is none, nothing shows whose problem it is, so this is False.
         """
-        if self._model_checked:
-            return Outage.MODEL
-        self._model_checked = True
-        return None if self._model_works() else Outage.MODEL
-
-    def _known_email(self) -> str | None:
-        """An email that could be read before, to find out if reading works now."""
-        return self._database.last_judged(GAVE_UP.reason, GONE.reason)
-
-    def _outage(self) -> Outage | None:
-        known = self._known_email()
-        if known and (outage := self._mailbox_outage(known)):
-            return outage
-        # If the model was asked before in this round, it worked.
-        return None if self._model_checked else self._model_outage()
-
-    def _mailbox_outage(self, known: str) -> Outage | None:
-        try:
-            self._mailbox.read(known)
-            self._mailbox.labels(known)
-        except MessageGone:  # an answer too
-            return None
-        except Exception:
-            return Outage.MAILBOX
-        return None
+        for known in self._database.last_judged(GAVE_UP.reason, GONE.reason):
+            with suppress(Exception):
+                with suppress(MessageGone):  # an answer too
+                    self._mailbox.read(known)
+                    self._mailbox.labels(known)
+                return True
+        return False
 
     def _judge(self, record: Record) -> None:
         raw = None
