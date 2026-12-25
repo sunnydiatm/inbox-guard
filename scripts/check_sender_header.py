@@ -11,9 +11,16 @@ docs/SENDER_TESTS.md. --history checks something else: whether the Gmail client'
 for new mail fits what Gmail writes in the mailbox's history.
 """
 
+import sys
+
+if __name__ == "__main__":
+    # Ctrl+C can come at any time, even while something is imported. A traceback would
+    # show where this folder is, so there is never one.
+    sys.excepthook = lambda *_: print("Stopped.", file=sys.stderr)
+    sys.unraisablehook = lambda *_: None
+
 import argparse
 import re
-import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -28,6 +35,11 @@ from inbox_guard.sender_check import (
     Counts,
     Reading,
     count_messages,
+)
+
+SHARING = (
+    "Look at these numbers before you share them. They show no text from any email,\n"
+    "but they say a little about your mailbox, such as how much is from Gmail users."
 )
 
 
@@ -67,7 +79,7 @@ def main(arguments: list[str] | None = None) -> int:
     print("Reading. This can take a few minutes. Stop with Ctrl+C.", flush=True)
     try:
         if options.history:
-            print(f"\n{check_history(options.messages)}")
+            print(f"\n{check_history(options.messages)}\n\n{SHARING}")
             return 0
         if not count_messages(Gmail(), counts, options.messages, options.test):
             problem = "Stopped at the time limit. The counts are of what was read."
@@ -80,6 +92,7 @@ def main(arguments: list[str] | None = None) -> int:
     if counts.all:
         print("Messages with each trait. One message can have several.\n")
         print(counts.report(zeros=not options.test))
+        print(f"\n{SHARING}")
     if problem:
         print(f"\n{problem}")
         return 1
@@ -89,6 +102,4 @@ def main(arguments: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # A second Ctrl+C can still end the script with a traceback, so none is ever shown.
-    sys.excepthook = lambda *_: print("Stopped.", file=sys.stderr)
     sys.exit(main())

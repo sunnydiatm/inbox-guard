@@ -5,8 +5,12 @@ no text from an email can get into the report: it is made of the labels below, w
 all written here, and whole numbers. Anything unexpected has a label such as "another
 form".
 
-Small counts are not merged. The labels are about how headers are written, never about
-who wrote or when, and the rare forms are what this is for.
+Small counts are not merged, because the rare forms are what this is for. The counts do
+say a little about the mailbox, such as how much of its mail is from gmail.com, so the
+script tells the user to look at them before sharing them.
+
+A header with Gmail's name isn't surely Gmail's. If Gmail added none, the topmost one
+can be the sender's own or an old one. No label can prove which it is.
 """
 
 import re
@@ -15,11 +19,12 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from itertools import pairwise
 
 from inbox_guard.gmail import Gmail, MessageGone, _problem
 from inbox_guard.google_http import GoogleError, Problem, get_gmail
 from inbox_guard.google_sign_in import access_token
-from inbox_guard.sender import GMAIL, Sender, read_sender
+from inbox_guard.sender import GMAIL, Sender, normalise_address, read_sender
 
 DEFAULT_MESSAGES = 200
 MAX_MESSAGES = 500  # what Gmail lists in one go
@@ -29,7 +34,7 @@ MAX_RESULTS_CHARS = 16_000  # of the Authentication-Results header that is read
 MAX_FAILURES = 3  # in a row, before it stops trying
 
 TEST_MARK = "inbox-guard-test"  # in the subject, as in "inbox-guard-test-3"
-TESTS = range(1, 10)  # docs/SENDER_TESTS.md lists them
+TESTS = range(1, 12)  # docs/SENDER_TESTS.md lists them
 
 
 class Reading(StrEnum):
@@ -44,38 +49,40 @@ class Reading(StrEnum):
 
 class Header(StrEnum):
     MISSING = "no Authentication-Results header"
-    GMAIL_TOP = "the topmost one is Gmail's"
-    OTHER_TOP = "the topmost one is another server's, and Gmail's is lower"
-    NO_GMAIL = "the topmost one is another server's, and there is none from Gmail"
-    SEVERAL = "several of them, from any server"
+    GMAIL_TOP = "the topmost one has Gmail's name (can be forged or copied)"
+    OTHER_TOP = "the topmost one has another name, but a lower one has Gmail's"
+    NO_GMAIL = "there are some, but none has Gmail's name"
+    SEVERAL = "several of them, with any name"
     SEVERAL_GMAIL = "several with Gmail's name"
-    VERSION = "Gmail's name is followed by a version number"
+    VERSION = "Gmail's name on top is followed by a version number"
     ODD_NAME = "the topmost one has Gmail's name in another form"
 
 
-class Above(StrEnum):
-    NOTHING = "nothing"
-    DELIVERED_TO = "Delivered-To"
-    RECEIVED = "Received"
-    X_RECEIVED = "X-Received"
-    SMTP_SOURCE = "X-Google-Smtp-Source"
-    ARC = "an ARC header"
-    RETURN_PATH = "Return-Path"
-    RECEIVED_SPF = "Received-SPF"
-    FORWARDED = "X-Forwarded-To or X-Forwarded-For"
-    SENDERS = "a header that senders write, such as From, Subject or DKIM-Signature"
-    ANOTHER = "another header"
+class Sign(StrEnum):
+    BY_GMAIL = 'the nearest Received above it says "by mx.google.com" (a good sign)'
+    NOT_BY_GMAIL = "the nearest Received above it doesn't say that"
+    NO_RECEIVED = "there is no Received above it"
+    SENDERS_ABOVE = "a header that senders write is above it, such as From or Subject"
+    ANOTHER_ABOVE = "a header that we didn't expect is above it"
+
+
+class Doubt(StrEnum):
+    NOT_BY_GMAIL = 'pass, but the nearest Received doesn\'t say "by mx.google.com"'
+    NO_RECEIVED = "pass, but no Received above it, as may be so for imported mail"
+    SENDERS_ABOVE = "pass, but a header that senders write is above it"
+    FETCHED = "pass, on mail fetched from another account"
+    FORWARDED = "pass, on mail that was forwarded automatically"
 
 
 class Kind(StrEnum):
     FETCHED = "fetched from another account (X-Gmail-Fetch-Info)"
-    FETCHED_BAD = "fetched, without Gmail's result on top"
+    FETCHED_BAD = "fetched, without Gmail's name on top"
     FORWARDED = "forwarded automatically (X-Forwarded-For)"
-    FORWARDED_BAD = "forwarded, without Gmail's result on top"
-    IMPORTED = "never sent by SMTP, such as imported mail (no Received header)"
-    IMPORTED_BAD = "never sent by SMTP, without Gmail's result on top"
+    FORWARDED_BAD = "forwarded, without Gmail's name on top"
+    NO_RECEIVED = "no Received header (imported mail can't be recognised for sure)"
+    NO_RECEIVED_BAD = "no Received header, without Gmail's name on top"
     GMAIL = "from an address at gmail.com"
-    GMAIL_BAD = "from an address at gmail.com, without Gmail's result on top"
+    GMAIL_BAD = "from an address at gmail.com, without Gmail's name on top"
 
 
 class Methods(StrEnum):
@@ -85,16 +92,13 @@ class Methods(StrEnum):
     DMARC = "dmarc is there"
     DARA = "dara is there"
     ANOTHER = "another method is there"
-    DKIM_AGAIN = "dkim more than once"
     ARC_AGAIN = "arc more than once"
     SPF_AGAIN = "spf more than once"
     DMARC_AGAIN = "dmarc more than once"
     IN_ORDER = "dkim, arc, spf and dmarc are in this order, as far as they are there"
     OTHER_ORDER = "they are in another order"
     DMARC_LAST = "dmarc is the last result"
-    DKIM_AFTER = "dkim after dmarc"
-    ARC_AFTER = "arc after dmarc"
-    SPF_AFTER = "spf after dmarc"
+    KNOWN_AFTER = "dkim, arc or spf after dmarc"
     DARA_AFTER = "dara after dmarc"
     ANOTHER_AFTER = "another method after dmarc"
     NOT_A_RESULT = "a part that isn't written as a result"
@@ -106,7 +110,7 @@ class Dmarc(StrEnum):
     NONE = "dmarc=none"
     ANOTHER = "dmarc with another result"
     MISSING = "Gmail's result has no dmarc, as may be so without a DMARC record"
-    NO_HEADER = "no result from Gmail on top"
+    NO_HEADER = "no header with Gmail's name on top"
     POLICY = "its comment is (p=... sp=... dis=...), with or without sp"
     NO_COMMENT = "it has no comment"
     OTHER_COMMENT = "it has a comment in another form"
@@ -116,7 +120,6 @@ class Dmarc(StrEnum):
 class Domain(StrEnum):
     SAME = "header.from is the From domain"
     PARENT = "header.from is a parent of the From domain"
-    CHILD = "header.from is below the From domain"
     OTHER = "header.from is something else"
     MISSING = "the dmarc result has no header.from"
     UNCLEAR = "there is a header.from, but no clear sender to compare it with"
@@ -139,6 +142,7 @@ class Spf(StrEnum):
     ANOTHER = "spf with another result"
     NO_MAILFROM = "spf without smtp.mailfrom"
     AGREES = "the comment and smtp.mailfrom name the same sender"
+    QUOTES_DIFFER = "the comment and smtp.mailfrom differ only in quote marks"
     DISAGREES = "the comment and smtp.mailfrom differ"
     OTHER_COMMENT = "no comment, or one in another form"
     IS_RETURN_PATH = "smtp.mailfrom is the address in Return-Path"
@@ -162,6 +166,8 @@ class Values(StrEnum):
     LEFT_OVER = "a result with loose text next to its values"
     UNCLEAN = "a quote or comment that never ends or is out of place, or it is too long"
     OTHER_INDENT = "a folded line that doesn't start with exactly 7 spaces"
+    SEMICOLON = 'a folded line with a ";" before its end. MAY BE ADDED BY THE SENDER'
+    NO_SEMICOLON = 'a folded line after a line that doesn\'t end with ";"'
 
 
 class Odd(StrEnum):
@@ -181,55 +187,56 @@ class Odd(StrEnum):
 
 class App(StrEnum):
     ESTABLISHED = "a clear sender"
-    PASSED = "a clear sender and a DMARC pass"
+    PASSED = "a clear sender and a DMARC pass, if the header is really Gmail's"
     NO_SENDER = "no pass: no clear sender"
-    NO_HEADER = "no pass: no result from Gmail on top"
+    NO_HEADER = "no pass: no header with Gmail's name on top"
     UNCLEAN = "no pass: Gmail's result can't be read"
     NO_DMARC = "no pass: Gmail's result has no dmarc"
     NOT_PASSED = "no pass: dmarc isn't a pass"
     OTHER_DOMAIN = "no pass: header.from isn't the From domain"
     REPEATED = 'no pass: "dmarc" is there too often'
-    UNKNOWN = "no pass: another reason. THE CODE MAY EXPECT THE WRONG FORMAT"
-    SURPRISE = "a pass that this script doesn't see. THE CODE MAY BE TOO TRUSTING"
+    # tests/test_sender_check.py shows what causes these two.
+    UNKNOWN = "no pass: written in another way. THE CODE MAY EXPECT THE WRONG FORMAT"
+    SURPRISE = "pass, though oddly written. THE CODE MAY BE TOO TRUSTING"
 
 
 SECTIONS = {
     "Messages": Reading,
     "The Authentication-Results header": Header,
-    "What is above the topmost one": Above,
+    "If the topmost one has Gmail's name: is it really Gmail's?": Sign,
     "Kinds of mail": Kind,
-    "Results in Gmail's header, if it is the topmost one": Methods,
+    "The results in it, if it has Gmail's name": Methods,
     "The DMARC result": Dmarc,
     "The domain in the DMARC result": Domain,
     "The ARC result": Arc,
     "The SPF result": Spf,
-    "How values are written in Gmail's header": Values,
+    "How values are written in it": Values,
     "Odd headers": Odd,
     "What the app's own code (read_sender) finds": App,
+    "Passes that may rest on a forged or copied header": Doubt,
 }
 
-_ABOVE = {
-    "delivered-to": Above.DELIVERED_TO,
-    "received": Above.RECEIVED,
-    "x-received": Above.X_RECEIVED,
-    "x-google-smtp-source": Above.SMTP_SOURCE,
-    "arc-seal": Above.ARC,
-    "arc-message-signature": Above.ARC,
-    "arc-authentication-results": Above.ARC,
-    "return-path": Above.RETURN_PATH,
-    "received-spf": Above.RECEIVED_SPF,
-    "x-forwarded-to": Above.FORWARDED,
-    "x-forwarded-for": Above.FORWARDED,
-} | dict.fromkeys(
-    ("from", "to", "cc", "subject", "date", "message-id", "reply-to", "sender")
-    + ("mime-version", "content-type", "dkim-signature", "list-id"),
-    Above.SENDERS,
-)
+# What we expect Gmail to write above its results.
+_GMAILS = {
+    "delivered-to",
+    "received",
+    "x-received",
+    "x-google-smtp-source",
+    "arc-seal",
+    "arc-message-signature",
+    "arc-authentication-results",
+    "return-path",
+    "received-spf",
+}
+_SENDERS = {
+    *("from", "to", "cc", "subject", "date", "message-id", "reply-to", "sender"),
+    *("mime-version", "content-type", "dkim-signature", "list-id"),
+}
 # By method: it is there, it is there again, it comes after dmarc.
 _METHODS = {
-    "dkim": (Methods.DKIM, Methods.DKIM_AGAIN, Methods.DKIM_AFTER),
-    "arc": (Methods.ARC, Methods.ARC_AGAIN, Methods.ARC_AFTER),
-    "spf": (Methods.SPF, Methods.SPF_AGAIN, Methods.SPF_AFTER),
+    "dkim": (Methods.DKIM, None, Methods.KNOWN_AFTER),
+    "arc": (Methods.ARC, Methods.ARC_AGAIN, Methods.KNOWN_AFTER),
+    "spf": (Methods.SPF, Methods.SPF_AGAIN, Methods.KNOWN_AFTER),
     "dmarc": (Methods.DMARC, Methods.DMARC_AGAIN, None),
     "dara": (Methods.DARA, None, Methods.DARA_AFTER),
 }
@@ -254,6 +261,8 @@ _VALUE = r'("(?:[^"\\]|\\.)*"\S*|\S+)'  # one value, which may be quoted
 _PROPERTY = re.compile(rf"(?<!\S)([a-z]+\.[a-z0-9_-]+)={_VALUE}")
 _POLICY = re.compile(r"\s*p=[a-z]+( sp=[a-z]+)? dis=[a-z]+\s*")
 _SPF_SENDER = re.compile(rf"\bdomain of (?:transitioning )?{_VALUE}(?=\s|$)")
+_BY_GMAIL = re.compile(r"\bby mx\.google\.com(?=[\s;]|$)", re.IGNORECASE)
+_LOWER = {ord(c): ord(c.lower()) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
 _ARC_KNOWN = re.compile(
     r"\s*i=[0-9]+( (spf|spfdomain|dkim|dkdomain|dmarc|fromdomain)=[^\s()\"\\;]+)*\s*"
 )
@@ -261,7 +270,7 @@ _ARC_KNOWN = re.compile(
 
 @dataclass(frozen=True)
 class _Result:
-    """One result in Gmail's header, in lower case. Kept out of every repr."""
+    """One result in the header, in lower case. Kept out of every repr."""
 
     method: str = field(repr=False)
     result: str = field(repr=False)
@@ -384,24 +393,23 @@ def traits(raw: bytes, test: str | None = None) -> set[StrEnum]:
 
     names = [name for name, _ in found]
     results = [_value(lines) for name, lines in found if name == _RESULTS]
-    servers = [value.partition(";")[0].strip().lower() for value in results]
-    from_gmail = [server in (GMAIL, f"{GMAIL} 1") for server in servers]
-    on_top = from_gmail[:1] == [True]
+    servers = [_server(value) for value in results]
+    named_gmail = [server in (GMAIL, f"{GMAIL} 1") for server in servers]
+    on_top = named_gmail[:1] == [True]
     if not results:
         labels.add(Header.MISSING)
-    else:
-        labels |= _above(names[: names.index(_RESULTS)])
-        if on_top:
-            labels.add(Header.GMAIL_TOP)
-        else:
-            labels.add(Header.OTHER_TOP if any(from_gmail) else Header.NO_GMAIL)
-        if servers[0] == f"{GMAIL} 1":
+    elif on_top:
+        labels.add(Header.GMAIL_TOP)
+        labels |= _signs(found[: names.index(_RESULTS)])
+        if servers[0] != GMAIL:
             labels.add(Header.VERSION)
-        elif not on_top and GMAIL in servers[0]:
+    else:
+        labels.add(Header.OTHER_TOP if any(named_gmail) else Header.NO_GMAIL)
+        if GMAIL in servers[0].translate(_LOWER):
             labels.add(Header.ODD_NAME)
     if len(results) > 1:
         labels.add(Header.SEVERAL)
-    if sum(from_gmail) > 1:
+    if sum(named_gmail) > 1:
         labels.add(Header.SEVERAL_GMAIL)
     labels |= _kinds(names, sender, on_top)
 
@@ -412,10 +420,11 @@ def traits(raw: bytes, test: str | None = None) -> set[StrEnum]:
         reason = App.NO_HEADER
     else:
         lines = next(lines for name, lines in found if name == _RESULTS)
-        more, reason = _gmails_header(lines, _return_path(found), sender)
+        more, reason = _topmost(lines, _return_path(found), sender)
         labels |= more
     if sender.passed_dmarc:
         labels.add(App.PASSED)
+        labels |= {doubt for sign, doubt in _DOUBTS.items() if sign in labels}
         if reason:
             labels.add(App.SURPRISE)
     elif sender.established:
@@ -426,6 +435,13 @@ def traits(raw: bytes, test: str | None = None) -> set[StrEnum]:
 
 
 _RESULTS = "authentication-results"
+_DOUBTS = {
+    Sign.NOT_BY_GMAIL: Doubt.NOT_BY_GMAIL,
+    Sign.NO_RECEIVED: Doubt.NO_RECEIVED,
+    Sign.SENDERS_ABOVE: Doubt.SENDERS_ABOVE,
+    Kind.FETCHED: Doubt.FETCHED,
+    Kind.FORWARDED: Doubt.FORWARDED,
+}
 
 
 def _headers(top: bytes) -> tuple[list[tuple[str, list[bytes]]], bool]:
@@ -450,13 +466,19 @@ def _headers(top: bytes) -> tuple[list[tuple[str, list[bytes]]], bool]:
 
 
 def _value(lines: list[bytes]) -> str:
-    # Latin-1 never fails, and no byte becomes an ASCII letter that it isn't.
-    return b" ".join(line.strip() for line in lines).decode("latin-1").strip()
+    joined = b" ".join(line.strip() for line in lines).strip()
+    return joined.decode("utf-8", "surrogateescape")
+
+
+def _server(value: str) -> str:
+    """The name of the server that the header says it is from."""
+    parts, _ = _parts(value[:MAX_RESULTS_CHARS])
+    return "".join(parts[0][0]).strip()
 
 
 def _is_test(found: list[tuple[str, list[bytes]]], test: str) -> bool:
-    number = "[1-9]" if test == "all" else re.escape(test)
-    mark = re.compile(rf"{TEST_MARK}-{number}(?![0-9])", re.IGNORECASE)
+    number = "|".join(map(str, TESTS)) if test == "all" else re.escape(test)
+    mark = re.compile(rf"{TEST_MARK}-({number})(?![0-9])", re.IGNORECASE)
     return any(mark.search(_value(v)) for name, v in found if name == "subject")
 
 
@@ -477,15 +499,28 @@ def _odd(
     senders = sum(name == "from" for name, _ in found)
     if senders != 1:
         labels.add(Odd.SEVERAL_FROM if senders else Odd.NO_FROM)
-    elif not sender.established:
+    elif not sender.established and Odd.BARE_CR not in labels:
+        # A bare CR anywhere is reason enough for read_sender to find no clear sender.
         addresses = len(sender.addresses)
         several = Odd.FROM_SEVERAL if addresses else Odd.FROM_NOBODY
         labels.add(Odd.FROM_UNCLEAR if addresses == 1 else several)
     return labels
 
 
-def _above(names: list[str]) -> set[StrEnum]:
-    return {_ABOVE.get(name, Above.ANOTHER) for name in names} or {Above.NOTHING}
+def _signs(above: list[tuple[str, list[bytes]]]) -> set[StrEnum]:
+    names = {name for name, _ in above}
+    received = [_value(lines) for name, lines in above if name == "received"]
+    labels: set[StrEnum] = set()
+    if not received:
+        labels.add(Sign.NO_RECEIVED)
+    else:
+        by_gmail = _BY_GMAIL.search(received[-1])
+        labels.add(Sign.BY_GMAIL if by_gmail else Sign.NOT_BY_GMAIL)
+    if names & _SENDERS:
+        labels.add(Sign.SENDERS_ABOVE)
+    if names - _SENDERS - _GMAILS:
+        labels.add(Sign.ANOTHER_ABOVE)
+    return labels
 
 
 def _kinds(names: list[str], sender: Sender, on_top: bool) -> set[StrEnum]:
@@ -494,7 +529,7 @@ def _kinds(names: list[str], sender: Sender, on_top: bool) -> set[StrEnum]:
     for fits, kind, bad in (
         ("x-gmail-fetch-info" in names, Kind.FETCHED, Kind.FETCHED_BAD),
         ("x-forwarded-for" in names, Kind.FORWARDED, Kind.FORWARDED_BAD),
-        ("received" not in names, Kind.IMPORTED, Kind.IMPORTED_BAD),
+        ("received" not in names, Kind.NO_RECEIVED, Kind.NO_RECEIVED_BAD),
         (at_gmail, Kind.GMAIL, Kind.GMAIL_BAD),
     ):
         if fits:
@@ -503,27 +538,28 @@ def _kinds(names: list[str], sender: Sender, on_top: bool) -> set[StrEnum]:
 
 
 def _return_path(found: list[tuple[str, list[bytes]]]) -> str | None:
-    """The envelope sender that Gmail wrote above its results, if there is one."""
+    """The envelope sender that is above the results, if there is one."""
     for name, lines in found:
         if name == _RESULTS:
             break
         if name == "return-path":
-            return _value(lines).removeprefix("<").removesuffix(">").lower() or None
+            return (
+                _value(lines).removeprefix("<").removesuffix(">").translate(_LOWER)
+                or None
+            )
     return None
 
 
-def _gmails_header(
+def _topmost(
     lines: list[bytes], return_path: str | None, sender: Sender
 ) -> tuple[set[StrEnum], StrEnum | None]:
-    """The labels for Gmail's own header, and why it isn't a pass, or None if it is."""
-    value = _value(lines).lower()
-    labels: set[StrEnum] = set()
-    if any(not re.match(rb" {7}(?![ \t])", line) for line in lines[1:]):
-        labels.add(Values.OTHER_INDENT)
+    """The labels for the topmost header, and why it isn't a pass, or None if it is."""
+    value = _value(lines).translate(_LOWER)
+    labels = _folds(lines)
     for label, pattern in (
         (Values.BACKSLASH, r"\\"),
-        (Values.DOTS, r"\.\.\.|\x85"),
-        (Values.NOT_ASCII, r"[\x80-\xff]"),
+        (Values.DOTS, r"\.\.\.|\u2026"),
+        (Values.NOT_ASCII, r"[^\x00-\x7f]"),
         (Values.CONTROL, r"[\x00-\x08\x0a-\x1f\x7f]"),
     ):
         if re.search(pattern, value):
@@ -542,35 +578,55 @@ def _gmails_header(
             labels |= _spf(result, return_path)
 
     checks = [result for result in results if result.method == "dmarc"]
-    domain = (sender.established or "").rpartition("@")[2]
-    for check in checks:
-        labels |= _dmarc(check, domain)
+    in_arc = [
+        count
+        for result in results
+        if result.method == "arc"
+        if (count := " ".join(result.comments).count("dmarc"))
+    ]
+    if value.count("dmarc") > len(checks) + sum(in_arc):
+        labels.add(Dmarc.ELSEWHERE)
     if not checks:
         labels.add(Dmarc.MISSING)
         return labels, App.NO_DMARC
-    in_arc = sum(
-        comment.count("dmarc")
-        for result in results
-        if result.method == "arc"
-        for comment in result.comments
-    )
-    if value.count("dmarc") > len(checks) + in_arc:
-        labels.add(Dmarc.ELSEWHERE)
-    # The code gives up on any repeat that isn't in an ARC comment of the right form.
-    if len(checks) > 1 or labels & {Dmarc.ELSEWHERE, Arc.OTHER_FORM}:
+    domain = (sender.established or "").rpartition("@")[2]
+    for check in checks:
+        labels |= _dmarc(check, domain)
+    # The code gives up on any repeat, except in one ARC comment of the right form.
+    repeated = len(checks) > 1 or len(in_arc) > 1
+    if repeated or labels & {Dmarc.ELSEWHERE, Arc.OTHER_FORM}:
         return labels, App.REPEATED
     if checks[0].result != "pass":
         return labels, App.NOT_PASSED
-    if checks[0].values.get("header.from") != domain:
+    if not domain or _domain(checks[0].values.get("header.from", "")) != domain:
         return labels, App.OTHER_DOMAIN
     return labels, None
 
 
-def _results(value: str) -> tuple[list[_Result] | None, bool]:
-    """The results, and whether every part was one. None if it can't be read."""
-    if len(value) > MAX_RESULTS_CHARS:
-        return None, False
-    parts: list[tuple[list[str], list[str]]] = [([], [])]  # text and comments
+def _folds(lines: list[bytes]) -> set[StrEnum]:
+    """Signs that the header goes on with something that Gmail didn't write.
+
+    A sender who knows how Gmail folds can avoid all of them.
+    """
+    labels: set[StrEnum] = set()
+    for before, line in pairwise(lines):
+        if not re.match(rb" {7}(?![ \t])", line):
+            labels.add(Values.OTHER_INDENT)
+        if b";" in line.rstrip()[:-1]:
+            labels.add(Values.SEMICOLON)
+        if not before.rstrip().endswith(b";"):
+            labels.add(Values.NO_SEMICOLON)
+    return labels
+
+
+def _domain(text: str) -> str:
+    """The form in which the app compares domains, or "" if it isn't one."""
+    return (normalise_address(f"a@{text}") or "").rpartition("@")[2]
+
+
+def _parts(value: str) -> tuple[list[tuple[list[str], list[str]]], bool]:
+    """What is between the ";", as text and comments, and whether all of it is clear."""
+    parts: list[tuple[list[str], list[str]]] = [([], [])]
     comment: list[str] = []
     depth, quoted = 0, False
     for token in _TOKEN.findall(value):
@@ -590,11 +646,19 @@ def _results(value: str) -> tuple[list[_Result] | None, bool]:
         elif token == ";":
             parts.append(([], []))
         elif token == ")" or token[0] == "\\":
-            return None, False
+            return parts, False
         else:
             text.append(token)
             quoted = token == '"'
-    if quoted or depth:
+    return parts, not quoted and not depth
+
+
+def _results(value: str) -> tuple[list[_Result] | None, bool]:
+    """The results, and whether every part was one. None if it can't be read."""
+    if len(value) > MAX_RESULTS_CHARS:
+        return None, False
+    parts, clean = _parts(value)
+    if not clean:
         return None, False
     results, whole = [], True
     for text, comments in parts[1:]:  # the first is the server's name
@@ -648,7 +712,7 @@ def _values(result: _Result) -> set[StrEnum]:
     identity = result.values.get("header.i")
     if identity is not None:
         name, at, domain = identity.rpartition("@")
-        if not at or not re.fullmatch(r"[a-z0-9._-]+", domain):
+        if not at or not _domain(domain):
             labels.add(Values.ODD_IDENTITY)
         else:
             labels.add(Values.WITH_NAME if name else Values.ONLY_DOMAIN)
@@ -679,13 +743,16 @@ def _spf(result: _Result, return_path: str | None) -> set[StrEnum]:
     if not named:
         labels.add(Spf.OTHER_COMMENT)
     else:
-        labels.add(Spf.AGREES if named[1] == envelope else Spf.DISAGREES)
+        same = named[1].replace('"', "") == envelope.replace('"', "")
+        other = Spf.QUOTES_DIFFER if same else Spf.DISAGREES
+        labels.add(Spf.AGREES if named[1] == envelope else other)
     if return_path is None:
         labels.add(Spf.NO_RETURN_PATH)
     elif envelope == return_path:
         labels.add(Spf.IS_RETURN_PATH)
     else:
-        start = return_path.startswith(envelope.rstrip("."))
+        kept = envelope.rstrip(".\u2026")
+        start = bool(kept) and return_path.startswith(kept)
         labels.add(Spf.SHORTENED if start else Spf.NOT_RETURN_PATH)
     return labels
 
@@ -704,10 +771,9 @@ def _dmarc(result: _Result, domain: str) -> set[StrEnum]:
         labels.add(Domain.MISSING)
     elif not domain:
         labels.add(Domain.UNCLEAR)
-    elif checked == domain:
+    elif (known := _domain(checked)) == domain:
         labels.add(Domain.SAME)
-    elif domain.endswith(f".{checked}"):
-        labels.add(Domain.PARENT)
     else:
-        labels.add(Domain.CHILD if checked.endswith(f".{domain}") else Domain.OTHER)
+        parent = bool(known) and domain.endswith(f".{known}")
+        labels.add(Domain.PARENT if parent else Domain.OTHER)
     return labels

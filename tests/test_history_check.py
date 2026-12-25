@@ -65,7 +65,7 @@ def numbers(output, label):
 
 def answer(output):
     [found] = [a for a in Answer if a in output]
-    assert output.endswith(f"\n{found}\n")
+    assert output.endswith(f"\n{found}\n\n{script.SHARING}\n")
     return found
 
 
@@ -124,6 +124,13 @@ def test_archiving_new_mail_does_not_explain_an_entry(check):
     output = check(*records)[1]
     assert numbers(output, History.EXPLAINED) == [0, 0]
     assert answer(output) is Answer.DROPS
+
+
+def test_an_entry_without_labels_counts_as_the_client_counts_it(check):
+    entry = {"labelsAdded": [{"message": message("a")}]}
+    output = check(*ordinary(12), added("a"), entry)[1]
+    assert numbers(output, History.UNNAMED) == [1, 1]
+    assert numbers(output, History.UNEXPLAINED) == [1, 1]
 
 
 def test_a_few_unexplained_entries_give_no_answer(check):

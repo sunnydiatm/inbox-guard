@@ -16,17 +16,18 @@ from inbox_guard import sender_check
 from inbox_guard.google_sign_in import Scope
 from inbox_guard.sender_check import (
     SECTIONS,
-    Above,
     App,
     Arc,
     Counts,
     Dmarc,
     Domain,
+    Doubt,
     Header,
     Kind,
     Methods,
     Odd,
     Reading,
+    Sign,
     Spf,
     Values,
     traits,
@@ -55,7 +56,7 @@ def results(*parts, server="mx.google.com"):
 
 
 def mail(*lines, above=("Delivered-To: me@example.org",), sender=FROM, subject="Hello"):
-    path = "Return-Path: <b@example.com>\r\nReceived: from a by b"
+    path = "Return-Path: <b@example.com>\r\nReceived: from a by mx.google.com"
     lines = [*above, path, *lines, sender, f"Subject: {subject}", "", "Text"]
     text = "\r\n".join(line for line in lines if line is not None)
     return text.encode("utf-8", "surrogateescape")
@@ -74,9 +75,7 @@ def test_an_ordinary_email():
     assert traits(gmail(*USUAL)) == {
         Reading.COUNTED,
         Header.GMAIL_TOP,
-        Above.DELIVERED_TO,
-        Above.RETURN_PATH,
-        Above.RECEIVED,
+        Sign.BY_GMAIL,
         Methods.DKIM,
         Methods.SPF,
         Methods.DMARC,
@@ -131,12 +130,51 @@ def test_the_header(raw, there, missing):
     assert not missing & found
 
 
-def test_what_is_above_the_header():
-    above = ("X-Received: a", "ARC-Seal: a", "Subject: a", "X-Unknown: a")
-    found = traits(gmail(*USUAL, above=above))
-    assert {Above.X_RECEIVED, Above.ARC, Above.SENDERS, Above.ANOTHER} <= found
-    assert Above.DELIVERED_TO not in found
-    assert Above.NOTHING in traits(f"{results(*USUAL)}\r\n{FROM}\r\n\r\n".encode())
+USUAL_RESULTS = results(*USUAL)
+
+
+@pytest.mark.parametrize(
+    ("above", "signs", "doubts"),
+    [
+        ("Received: from a by mx.google.com with SMTP id b", {Sign.BY_GMAIL}, set()),
+        ("Received: a\r\n by mx.google.com; Mon", {Sign.BY_GMAIL}, set()),
+        ("Received: by a", {Sign.NOT_BY_GMAIL}, {Doubt.NOT_BY_GMAIL}),
+        (
+            "Received: by mx.google.com\r\nReceived: by mx.google.com.example.net",
+            {Sign.NOT_BY_GMAIL},
+            {Doubt.NOT_BY_GMAIL},
+        ),
+        ("Return-Path: <a>", {Sign.NO_RECEIVED}, {Doubt.NO_RECEIVED}),
+        (
+            "Subject: a\r\nReceived: by mx.google.com",
+            {Sign.BY_GMAIL, Sign.SENDERS_ABOVE},
+            {Doubt.SENDERS_ABOVE},
+        ),
+        (
+            "Received: by mx.google.com\r\nX-A: a",
+            {Sign.BY_GMAIL, Sign.ANOTHER_ABOVE},
+            set(),
+        ),
+        (
+            "X-Gmail-Fetch-Info: a\r\nReceived: by mx.google.com",
+            {Sign.BY_GMAIL, Sign.ANOTHER_ABOVE},
+            {Doubt.FETCHED},
+        ),
+    ],
+)
+def test_signs_that_the_header_is_not_gmails(above, signs, doubts):
+    found = traits(f"{above}\r\n{USUAL_RESULTS}\r\n{FROM}\r\n\r\n".encode())
+    assert App.PASSED in found
+    assert found & set(Sign) == signs
+    assert found & set(Doubt) == doubts
+
+
+def test_there_is_only_doubt_about_a_pass():
+    found = traits(f"{results(SPF)}\r\n{FROM}\r\n\r\n".encode())
+    assert Sign.NO_RECEIVED in found
+    assert not found & set(Doubt)
+    # And no sign is looked for if the topmost one has another name.
+    assert not traits(mail(OTHER, USUAL_RESULTS)) & set(Sign)
 
 
 @pytest.mark.parametrize(
@@ -155,21 +193,22 @@ def test_kinds_of_mail(above, sender, kind, bad):
 
 
 def test_mail_that_was_never_sent():
-    assert {Kind.IMPORTED, Kind.IMPORTED_BAD} <= traits(f"{FROM}\r\n\r\n".encode())
+    found = traits(f"{FROM}\r\n\r\n".encode())
+    assert {Kind.NO_RECEIVED, Kind.NO_RECEIVED_BAD} <= found
 
 
 @pytest.mark.parametrize(
     ("parts", "there", "missing"),
     [
         ((DKIM, ARC, SPF, DMARC), {Methods.ARC, Methods.IN_ORDER}, {Methods.ANOTHER}),
-        ((DKIM, DKIM, SPF), {Methods.DKIM_AGAIN, Methods.IN_ORDER}, {Methods.DMARC}),
+        ((DKIM, DKIM, SPF), {Methods.DKIM, Methods.IN_ORDER}, {Methods.DMARC}),
         ((ARC, ARC, DMARC), {Methods.ARC_AGAIN}, {Methods.SPF}),
         ((SPF, SPF, DMARC), {Methods.SPF_AGAIN}, {Methods.DKIM}),
         ((DMARC, DMARC), {Methods.DMARC_AGAIN, App.REPEATED}, {App.PASSED}),
         ((SPF, DKIM), {Methods.OTHER_ORDER}, {Methods.IN_ORDER}),
         (
             (DMARC, DKIM, ARC, SPF),
-            {Methods.DKIM_AFTER, Methods.ARC_AFTER, Methods.SPF_AFTER},
+            {Methods.KNOWN_AFTER, Methods.OTHER_ORDER},
             {Methods.DMARC_LAST, Methods.IN_ORDER},
         ),
         (
@@ -203,11 +242,12 @@ def test_the_results_and_their_order(parts, there, missing):
         ("dmarc=pass (odd) header.from=example.com", {Dmarc.OTHER_COMMENT}),
         ("dmarc=pass", {Domain.MISSING, App.OTHER_DOMAIN}),
         ("dmarc=pass header.from=example.net", {Domain.OTHER, App.OTHER_DOMAIN}),
-        ("dmarc=pass header.from=a.example.com", {Domain.CHILD, App.OTHER_DOMAIN}),
+        ("dmarc=pass header.from=a.example.com", {Domain.OTHER, App.OTHER_DOMAIN}),
         ("dmarc=pass header.from=com", {Domain.PARENT, App.OTHER_DOMAIN}),
         ("dmarc=pass header.from=ample.com", {Domain.OTHER, App.OTHER_DOMAIN}),
         ('dmarc=pass header.from="example.com"', {Values.QUOTED_FROM}),
-        ("x-odd=pass (dmarc)", {Dmarc.MISSING, App.NO_DMARC}),
+        ("x-odd=pass (dmarc)", {Dmarc.MISSING, App.NO_DMARC, Dmarc.ELSEWHERE}),
+        ('spf=pass smtp.mailfrom="dmarc=pass"', {Dmarc.MISSING, Dmarc.ELSEWHERE}),
         ("dmarc=pass (dmarc) header.from=example.com", {Dmarc.ELSEWHERE, App.REPEATED}),
     ],
 )
@@ -237,6 +277,71 @@ def test_a_pass_that_only_the_code_sees_stands_out(monkeypatch):
     assert App.SURPRISE not in traits(gmail(*USUAL))
 
 
+# What makes the app's code and this script disagree. There is no other cause: random
+# headers below lead to one of these each time.
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        # The code takes more characters for spaces.
+        results("dmarc=pass\u00a0header.from=example.com"),
+        results("\x1cdmarc=pass header.from=example.com"),
+        # It allows spaces and comments around the dot and the "=".
+        results("dmarc=pass header . from = example.com"),
+        results("dmarc=pass header.from(a)=example.com"),
+        # It has no limit for the length.
+        results(f"dkim=pass header.i=@{'a' * 20_000}", DMARC),
+    ],
+)
+def test_what_a_surprise_can_be(header):
+    # None of these lets a sender in: each still names the From domain as passed.
+    assert {App.PASSED, App.SURPRISE} <= traits(mail(header))
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "dmarc=pass policy.odd=a header.from=example.com",
+        "dmarc=pass header.from=example.com policy.odd=a",
+        "dmarc=pass header.from=example.com odd",
+        "dmarc/1=pass header.from=example.com",
+        'dmarc=pass header.from=example.com header.odd="a b"',
+    ],
+)
+def test_what_an_unknown_reason_can_be(part):
+    # There is more in the dmarc result than the code expects.
+    found = traits(gmail(part))
+    assert App.UNKNOWN in found and App.PASSED not in found
+
+
+def test_random_headers_have_no_other_cause_for_a_disagreement():
+    rng = random.Random(11)
+    pieces = [*(DKIM, ARC, SPF, DMARC, DMARC), "dmarc=pass header.from=example.com"]
+    pieces += ["DMARC=PASS header.from=EXAMPLE.com", "arc=pass (i=1 dmarc=pass)"]
+    pieces += ["dmarc", "header.from=example.com", "pass", "header", "from", "/1"]
+    pieces += ["example.com", "(x)", '"q"', "\r\n ", "\r\n       ", "é", "\x0b", "\x1c"]
+    pieces += ["\u00a0", *'=.;;()"\\ \tx']
+    more_spaces = r"[\x1c-\x1f\x85\u00a0]"
+    loose_spelling = r"header(?!\.from=)[\s(].*from|from[\s(].*="
+    seen = set()
+    for _ in range(30_000):
+        text = "".join(
+            rng.choice(pieces) + rng.choice(["; ", " ", "", ""])
+            for _ in range(rng.randrange(1, 7))
+        )
+        found = traits(gmail(text))
+        if App.SURPRISE in found:
+            seen.add(App.SURPRISE)
+            cause = f"{more_spaces}|{loose_spelling}"
+            assert re.search(cause, text, re.DOTALL | re.IGNORECASE), text
+        if App.UNKNOWN in found:
+            seen.add(App.UNKNOWN)
+            plain = r"(?i)\s*dmarc=pass\s+(\([^()]*\)\s*)?header\.from=example\.com\s*"
+            assert not any(re.fullmatch(plain, p) for p in text.split(";")), text
+    assert seen == {App.SURPRISE, App.UNKNOWN}
+
+
 @pytest.mark.parametrize(
     ("part", "there"),
     [
@@ -256,6 +361,11 @@ def test_the_arc_result_agrees_with_the_code(part, there):
     assert found & set(Arc) == there
     assert (App.PASSED in found) == (Arc.OTHER_FORM not in there)
     assert not found & {App.UNKNOWN, App.SURPRISE}
+
+
+def test_two_arc_comments_with_dmarc_are_a_repeat():
+    found = traits(gmail(ARC, ARC, DMARC))
+    assert App.REPEATED in found and App.PASSED not in found
 
 
 def spf(result, comment, envelope):
@@ -290,6 +400,9 @@ B = "b@example.com"
             spf("pass", 'domain of "b c"@a designates 1', '"b c"@a'),
             {Spf.AGREES, Values.QUOTED_MAILFROM, Values.QUOTED_COMMENT},
         ),
+        (spf("pass", "domain of b@a designates 1", '"b"@a'), {Spf.QUOTES_DIFFER}),
+        ("spf=pass smtp.mailfrom=...", {Spf.NOT_RETURN_PATH, Values.DOTS}),
+        ("spf=pass smtp.mailfrom=b@exam\u2026", {Spf.SHORTENED, Values.DOTS}),
     ],
 )
 def test_the_spf_result(part, there):
@@ -309,7 +422,7 @@ def test_an_empty_return_path():
         ('dkim=pass header.i="a\\"b"@example.com', {Values.BACKSLASH}),
         ("dkim=pass header.i=odd", {Values.ODD_IDENTITY}),
         ("dkim=pass header.i=a b@example.com", {Values.LEFT_OVER}),
-        ("dkim=pass header.i=@é.example", {Values.NOT_ASCII, Values.ODD_IDENTITY}),
+        ("dkim=pass header.i=@é.example", {Values.NOT_ASCII, Values.ONLY_DOMAIN}),
         ("dkim=pass (odd", {Values.UNCLEAN, App.UNCLEAN}),
         ("dkim=pass odd)", {Values.UNCLEAN, App.UNCLEAN}),
         ('dkim=pass header.i="odd', {Values.UNCLEAN, App.UNCLEAN}),
@@ -344,11 +457,36 @@ def test_odd_headers(raw, there):
     assert there not in traits(gmail(*USUAL))
 
 
-def test_a_folded_first_line_that_extends_gmails_header_shows():
-    attack = (
-        f"{results(SPF)}\r\n ; dmarc=pass header.from=example.com\r\n{FROM}\r\n\r\n"
-    )
-    assert {Values.OTHER_INDENT, App.PASSED} <= traits(attack.encode())
+@pytest.mark.parametrize(
+    ("line", "shows"),
+    [
+        (" ; dmarc=pass header.from=example.com", {Values.OTHER_INDENT}),
+        ("       ; dmarc=pass header.from=example.com", {Values.SEMICOLON}),
+        ("       x; dmarc=pass header.from=example.com", {Values.SEMICOLON}),
+        # Here only a label that ordinary long lines can have too is left.
+        ("       ;\r\n       dmarc=pass header.from=example.com", set()),
+    ],
+)
+def test_a_folded_first_line_that_extends_gmails_header(line, shows):
+    attack = traits(f"{results(SPF)}\r\n{line}\r\n{FROM}\r\n\r\n".encode())
+    assert App.PASSED in attack
+    assert shows | {Values.NO_SEMICOLON} <= attack
+    signs = {Values.OTHER_INDENT, Values.SEMICOLON, Values.NO_SEMICOLON}
+    assert not signs & traits(gmail(*USUAL))
+
+
+def test_the_same_domain_in_unicode():
+    part = "dmarc=pass header.from=B\u00fccher.example"
+    found = traits(gmail(part, sender="From: a@b\u00fccher.example"))
+    assert {App.PASSED, Domain.SAME} <= found
+    assert App.SURPRISE not in found
+    assert Values.DOTS not in traits(gmail("spf=pass smtp.mailfrom=\u00c5@a"))
+
+
+def test_a_bare_cr_elsewhere_does_not_make_from_malformed():
+    found = traits(gmail(*USUAL, subject="a\rb"))
+    assert {Odd.BARE_CR, App.NO_SENDER} <= found
+    assert Odd.FROM_UNCLEAR not in found
 
 
 # Hostile mail
@@ -460,7 +598,7 @@ def fixed_shape():
     counts = Counts()
     start = "Reading. This can take a few minutes. Stop with Ctrl+C.\n"
     middle = "Messages with each trait. One message can have several.\n\n"
-    return shape(f"{start}{middle}{counts.report()}\n")
+    return shape(f"{start}{middle}{counts.report()}\n\n{script.SHARING}\n")
 
 
 def test_no_text_from_a_message_reaches_the_output(mailbox, capsys):
@@ -623,7 +761,7 @@ def test_the_number_of_messages_has_limits(number, capsys):
 def test_only_test_emails_are_counted(mailbox, capsys):
     google = mailbox(
         gmail(*USUAL, subject="Re: Inbox-Guard-Test-3"),
-        gmail(*USUAL, subject="inbox-guard-test-1"),
+        gmail(*USUAL, subject="inbox-guard-test-11"),
         gmail(*USUAL, subject="inbox-guard-test-33"),
         gmail(*USUAL, subject=C),
     )
@@ -640,8 +778,8 @@ def test_only_test_emails_are_counted(mailbox, capsys):
 
 def test_the_document_lists_every_test_email():
     text = (ROOT / "docs/SENDER_TESTS.md").read_text()
-    marks = set(re.findall(rf"{sender_check.TEST_MARK}-(\d+)", text))
-    assert marks == {str(number) for number in sender_check.TESTS}
+    marks = re.findall(rf"{sender_check.TEST_MARK}-(\d+)", text)
+    assert sorted(map(int, marks)) == list(sender_check.TESTS)
 
 
 def test_as_a_program_it_shows_no_traceback(tmp_path):
@@ -655,3 +793,48 @@ def test_as_a_program_it_shows_no_traceback(tmp_path):
     assert "Failed: " in done.stdout
     assert done.stderr == ""
     assert not list(tmp_path.rglob("*.json"))
+
+
+# Runs the script as a program, and stops it at a chosen point.
+INTERRUPTED = """
+import builtins, runpy, sys
+real = builtins.__import__
+
+class Loud:
+    def __del__(self):
+        raise RuntimeError("CANARY")
+
+def stop(name, *rest):
+    if name == {name!r}:
+        Loud()
+        raise KeyboardInterrupt("CANARY")
+    return real(name, *rest)
+
+builtins.__import__ = stop
+runpy.run_path({file!r}, run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("name", ["argparse", "inbox_guard.gmail"])
+def test_ctrl_c_during_the_imports_shows_no_traceback(tmp_path, name):
+    file = str(ROOT / "scripts/check_sender_header.py")
+    done = subprocess.run(
+        [sys.executable, "-c", INTERRUPTED.format(name=name, file=file)],
+        env=os.environ | {"HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0
+    assert (done.stdout, done.stderr) == ("", "Stopped.\n")
+
+
+def test_only_reading_requests_go_to_gmail(mailbox, capsys):
+    google = mailbox(gmail(*USUAL))
+    for bad in ("../drafts", "a/trash", "a?x", f"\x1b]0;{C}\x07"):
+        items = [{"id": f"{C}0"}, {"id": bad}]
+        google.answers[LIST] = [(200, {"messages": items})]
+        code, output = run(capsys)
+        assert code == 1
+        assert C not in output and "\x1b" not in output
+    sent = {(method, path) for method, _, path, _, _ in google.requests}
+    assert sent == {("POST", "/token"), ("GET", LIST), ("GET", f"{LIST}/{C}0")}

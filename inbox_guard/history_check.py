@@ -45,6 +45,7 @@ class History(StrEnum):
     EXPLAINED = "of those three: taken out of spam, trash or the archive"
     UNEXPLAINED = "of those three: unexplained"
     MOVED = "messages that weren't added here, but INBOX was put on them"
+    UNNAMED = "entries that don't say which label was put on, so it may be INBOX"
     JUDGED = "deliveries that the answer is based on"
 
 
@@ -159,7 +160,11 @@ def _add_record(window: _Window, record: dict) -> None:
             kind = History.IN_INBOX if inside else History.NOT_IN_INBOX
         window.added.setdefault(_id(item), (place, kind))
     for item in items_in(record, "labelsAdded"):
-        if INBOX in _labels(item):  # those that were added, not those of the message
+        # These are the labels that were added, not all of the message's. If they are
+        # missing, the client takes it for INBOX.
+        if "labelIds" not in item:
+            window.counts[History.UNNAMED] += 1
+        if "labelIds" not in item or INBOX in _labels(item):
             window.put_in.setdefault(_id(item), []).append(place)
     for item in items_in(record, "labelsRemoved"):
         labels = _labels(item)
