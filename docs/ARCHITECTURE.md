@@ -28,9 +28,10 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
   Only the reading part is built:
   - `google_http.py` sends every request to Google, and refuses all but a short list.
   - `google_sign_in.py` signs in with the browser, keeps the two private files, renews the access and signs out.
-  - `gmail.py` lists what was delivered to the inbox since the last time, and gives a message's exact bytes and its labels. It isn't connected
-    to the filter yet. If Gmail doesn't have the history, it lists by the time of arrival and says so. That can include mail the user
+  - `gmail.py` lists what was delivered to the inbox since the last time, and gives a message's exact bytes and its labels.
+    If Gmail doesn't have the history, it lists by the time of arrival and says so. That can include mail the user
     moved into the inbox, so the guard may record it but never move it.
+  - `gmail_mailbox.py` connects it to the guard, through the interface in `mailbox.py`. It refuses every change without a request.
 - **Database:** a local SQLite file of decisions, lists and undo history, kept outside the repo in
   `~/Library/Application Support/inbox-guard/`. Only the user can read the folder and its files. A decision holds the message id,
   verdict, fixed reason and times. Only the lists hold addresses.
@@ -38,7 +39,7 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
 
 ## One round of the guard
 
-`Guard.check_mail()` in `guard.py` does one round. Nothing starts it yet. Only one guard can be in a round: a second one stops at once
+`Guard.check_mail()` in `guard.py` does one round, and `scripts/watch.py` starts it. Only one guard can be in a round: a second one stops at once
 and says so. The round lists the new messages and stores their ids together with the place where the next listing goes on. Then it
 settles earlier changes, loads the lists, and takes each new message by itself. New mail goes before second tries, also if it comes in
 during the round:
@@ -79,6 +80,24 @@ a round to end, and gives up after 5 seconds if a change by another program take
 **Known limits:** a folder above the app's own can pass on a macOS access list that lets others read the files. Deleting a lock file by
 hand while the app runs makes its lock useless.
 
+## Watch-only mode
+
+`scripts/watch.py` is the program that the user starts. It checks that the model, the database and the sign-in can be used, and says what
+is wrong if not. Then it does a round every 5 minutes until Ctrl+C.
+
+- **It can't move mail.** The sign-in allows only reading, only GET requests can go to Gmail, and the mailbox refuses every change. The
+  program also doesn't start if moving is switched on, and stops before the next round if that happens later.
+- **An outage** is shown with its reason, and the next round comes by itself. After repeated failures, the wait doubles up to 30 minutes.
+  A new sign-in is noticed without a restart.
+- **While the Mac sleeps**, nothing runs. The wait goes by the wall clock too, so a round starts soon after the Mac wakes.
+- **A restart** goes on where it stopped, because each decision is saved at once. An email that was being checked is checked again.
+  Stopping counts as one of its 3 tries.
+- **Two copies** do no harm. If one is in the middle of a round, the other says so and tries again later.
+- **The screen** shows counts and fixed text. `--summary` (`summary.py`) counts the decisions by day and by reason. Only `--links` says which
+  emails they are about: the time of the decision, the fixed reason, and a link to Gmail with the message id. Nothing is written to a log
+  file, so outages are only in the window where the program runs.
+- **Another account:** the app can't tell if the user signs in to another one. The database has to be removed first.
+
 ## Safety
 
 These are requirements for the phases that build each part, and each needs a test.
@@ -90,7 +109,7 @@ These are requirements for the phases that build each part, and each needs a tes
   made the prompt 100 tokens shorter than 20 copies of `(|eot_id|)`, which it reads as plain text.
 - **The model stays local:** the address is fixed in the code, and nothing can change it. The app accepts one named, installed model, in the exact version that
   was measured. Otherwise it doesn't start: it has to call `require_model()` first, which says what is wrong. The same check runs before
-  every email. If the model changes or stops later, emails stay in the inbox and wait. `check_mail()` reports the outage, but nothing shows it to the user yet.
+  every email. If the model changes or stops later, emails stay in the inbox and wait. `scripts/watch.py` shows the outage.
 - **Logs:** they hold the message id, the verdict and what became of the email, or a fixed text about an outage. The text of an error is never logged. Reasons are fixed text, so they can't quote an email.
 - **Chat commands** are chosen from the user's own words, with no email text or model reason in the model's context.
   Code, not the model, writes the confirmation, showing the exact address and effect.
