@@ -24,12 +24,12 @@ from itertools import pairwise
 from inbox_guard.gmail import Gmail, MessageGone, _left, _problem
 from inbox_guard.google_http import TIMEOUT_SECONDS, GoogleError, Problem, get_gmail
 from inbox_guard.google_sign_in import access_token
+from inbox_guard.headers import MAX_HEADERS
 from inbox_guard.sender import GMAIL, Sender, normalise_address, read_sender
 
 DEFAULT_MESSAGES = 200
 MAX_MESSAGES = 500  # what Gmail lists in one go
 MAX_SECONDS = 1800  # looked at before each message
-MAX_HEADERS_BYTES = 256_000
 MAX_RESULTS_CHARS = 16_000  # of the Authentication-Results header that is read
 MAX_FAILURES = 3  # in a row, before it stops trying
 
@@ -389,8 +389,8 @@ def recent_ids(
 
 def traits(raw: bytes, test: str | None = None) -> set[StrEnum]:
     """Every label that fits this email."""
-    end = _HEADERS_END.search(raw, 0, MAX_HEADERS_BYTES)
-    if not end and len(raw) > MAX_HEADERS_BYTES:
+    end = _HEADERS_END.search(raw, 0, MAX_HEADERS)
+    if not end and len(raw) > MAX_HEADERS:
         return {Reading.TOO_LONG}
     top = raw[: end.start()] if end else raw
     found, malformed = _headers(top)

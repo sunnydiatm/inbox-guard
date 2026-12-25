@@ -14,6 +14,7 @@ from test_google_sign_in import CLIENT, REFRESH, granted, write
 
 from inbox_guard import sender_check
 from inbox_guard.google_sign_in import Scope
+from inbox_guard.headers import MAX_HEADERS
 from inbox_guard.sender_check import (
     SECTIONS,
     App,
@@ -500,6 +501,8 @@ def test_a_bare_cr_elsewhere_does_not_make_from_malformed():
 
 def test_long_headers_are_not_read():
     assert traits(b"A: " + b"b" * 300_000) == {Reading.TOO_LONG}
+    # From the size at which the app no longer reads them all.
+    assert traits(gmail(*USUAL, subject="b" * MAX_HEADERS)) == {Reading.TOO_LONG}
     assert Reading.COUNTED in traits(gmail(*USUAL) + b"b" * 300_000)
 
 
