@@ -8,10 +8,12 @@ an email.
 
 import http.client
 import json
+import os
 import re
 import socket
 import ssl
 import threading
+import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -33,10 +35,12 @@ _OAUTH_TARGETS = ("/token", "/revoke")
 # The characters that a token may have (RFC 6750). Anything else could break a header.
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{1,4096}")
 
-IDLE_SECONDS = 30  # without a single byte, and for connecting
-TIMEOUT_SECONDS = 60  # for a whole request, counted from when it has connected
-MAX_REPLY_BYTES = 2_000_000
-MAX_ERROR_BYTES = 100_000
+# Only looking up the address of a host has no limit here, but the system's own.
+CONNECT_SECONDS = 30  # for all addresses of the host together
+IDLE_SECONDS = 30  # without a single byte
+TIMEOUT_SECONDS = 60  # for a whole request, with connecting
+MAX_REPLY_BYTES = 2_000_000  # for a list, as one entry can hold many messages
+MAX_SMALL_REPLY_BYTES = 100_000  # for a token, one message's labels or an error
 
 
 class Problem(StrEnum):
@@ -48,19 +52,16 @@ class Problem(StrEnum):
         "save it"
     )
     CLIENT_FILE = (
-        "client_secret.json can't be used. Download it again, from a client of the "
-        'type "Desktop app"'
+        "client_secret.json can't be used. Create a new client of the type "
+        '"Desktop app", and save the file that Google offers right then'
     )
     CLIENT_REFUSED = (
         "Google doesn't accept client_secret.json. The client may have been deleted. "
-        "Create a new one and download its file"
+        "Create a new one, and save the file that Google offers right then"
     )
     NO_BROWSER = "the browser can't be opened"
     NO_LISTENER = "the sign-in can't listen for the browser's answer"
-    TOO_LATE = (
-        "the sign-in took too long. Try again. If Google's page said that the scope is "
-        "invalid, add --with-settings"
-    )
+    TOO_LATE = "the sign-in in the browser wasn't finished in time. Try again"
     DENIED = "access was not granted"
     SCOPE_REFUSED = (
         "Google doesn't offer this permission to the app. Try again with "
@@ -92,6 +93,10 @@ class Problem(StrEnum):
     UNREACHABLE = "Google can't be reached, or took too long"
     CERTIFICATE = (
         "the connection to Google isn't safe: its certificate can't be verified"
+    )
+    NO_CERTIFICATES = (
+        "the connection to Google can't be checked: this computer's own list of "
+        "certificates can't be read"
     )
     NO_TIME_LIMIT = "the time limit for Google can't be set"
     TOO_LONG = "Google's reply is too long"
@@ -126,11 +131,15 @@ class Reply:
 
     def json(self) -> dict:
         """The reply's JSON object. Raises GoogleError if it isn't one."""
-        data = None
-        with suppress(ValueError, RecursionError):
+        data, problem = None, Problem.UNREADABLE
+        try:
             data = json.loads(self.body)
+        except (ValueError, RecursionError):
+            pass
+        except MemoryError:
+            problem = Problem.TOO_LONG
         if not isinstance(data, dict):
-            raise GoogleError(Problem.UNREADABLE)
+            raise GoogleError(problem)
         return data
 
     def reasons(self) -> set[str]:
@@ -165,11 +174,13 @@ def get_gmail(
     return _send(GMAIL, "GET", target, headers, None, max_bytes, seconds)
 
 
-def post_oauth(path: str, form: dict[str, str]) -> Reply:
+def post_oauth(
+    path: str, form: dict[str, str], seconds: float = TIMEOUT_SECONDS
+) -> Reply:
     """Ask Google's sign-in service for something. Secrets go in the body only."""
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
     body = urlencode(form).encode()
-    return _send(OAUTH, "POST", path, headers, body, MAX_REPLY_BYTES, TIMEOUT_SECONDS)
+    return _send(OAUTH, "POST", path, headers, body, MAX_SMALL_REPLY_BYTES, seconds)
 
 
 def _check(host: str, method: str, target: str, body: bytes | None) -> None:
@@ -198,15 +209,20 @@ def _send(
     # Errors are raised after the "except" blocks. Within one, Python would attach the
     # original error, which can hold the reply or the request.
     problem = reply = None
-    connection = http.client.HTTPSConnection(host, context=_context())
+    end = time.monotonic() + seconds
+    context = _context()
+    connection = http.client.HTTPSConnection(host, context=context)
     # The socket's own timeout starts again with every byte. This one doesn't.
     deadline, late = None, threading.Event()
     try:
         # The handshake comes after the deadline has started, as it can be slow too.
-        connection.sock = _context().wrap_socket(
-            _dial(host), server_hostname=host, do_handshake_on_connect=False
+        connection.sock = context.wrap_socket(
+            _dial(host, min(seconds, CONNECT_SECONDS)),
+            server_hostname=host,
+            do_handshake_on_connect=False,
         )
-        deadline = threading.Timer(seconds, _cut, [connection.sock, late])
+        left = max(0, end - time.monotonic())
+        deadline = threading.Timer(left, _cut, [connection.sock, late])
         deadline.daemon = True
         deadline.start()
         connection.sock.do_handshake()
@@ -217,12 +233,14 @@ def _send(
             if len(data) > max_bytes:
                 problem = Problem.TOO_LONG
         else:
-            data = response.read(MAX_ERROR_BYTES)
+            data = response.read(MAX_SMALL_REPLY_BYTES)
         reply = Reply(response.status, data)
     except ssl.SSLCertVerificationError:
         problem = Problem.CERTIFICATE
     except (OSError, ValueError, http.client.HTTPException):
         problem = Problem.UNREACHABLE
+    except MemoryError:
+        problem = Problem.TOO_LONG
     except RuntimeError:  # there is no room for another thread
         problem = Problem.NO_TIME_LIMIT
     finally:
@@ -236,20 +254,49 @@ def _send(
     return reply
 
 
-def _dial(host: str) -> socket.socket:
-    return socket.create_connection((host, 443), timeout=IDLE_SECONDS)
+def _dial(host: str, seconds: float) -> socket.socket:
+    """Connect to the first address that answers. All of them share the time."""
+    end = time.monotonic() + seconds
+    addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    for tried, (family, kind, protocol, _, address) in enumerate(addresses):
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        sock = None
+        try:
+            sock = socket.socket(family, kind, protocol)
+            # A part each, so that a dead first address leaves time for the others.
+            sock.settimeout(left / (len(addresses) - tried))
+            sock.connect(address)
+            sock.settimeout(IDLE_SECONDS)
+            return sock
+        except OSError:
+            if sock:
+                sock.close()
+    raise OSError("no address answered")
 
 
 @cache
 def _context() -> ssl.SSLContext:
-    """Checks the certificate and the host name.
+    """Checks the certificate and the host name, whatever the environment says.
 
-    ssl.create_default_context() does too, but it can also write the connection's keys
-    to a file that an environment variable names.
+    With ssl.create_default_context(), environment variables could name other
+    certificates to trust, and a file to write the connection's keys to. This uses only
+    the places that were built into Python's OpenSSL.
     """
+    places = ssl.get_default_verify_paths()
+    file, folder = places.openssl_cafile, places.openssl_capath
+    file = file if os.path.isfile(file) else None
+    folder = folder if os.path.isdir(folder) else None
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_default_certs()
+    loaded = False
+    if file or folder:
+        with suppress(OSError):  # which includes what OpenSSL can't read
+            context.load_verify_locations(file, folder)
+            loaded = True
+    if not loaded:
+        raise GoogleError(Problem.NO_CERTIFICATES)
     return context
 
 

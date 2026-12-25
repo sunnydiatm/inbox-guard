@@ -60,7 +60,7 @@ def google(monkeypatch, certificate):
     trusting = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     trusting.load_verify_locations(certificate[0])
 
-    def dial(_host):
+    def dial(_host, _seconds):
         return socket.create_connection(("127.0.0.1", fake.port), timeout=5)
 
     monkeypatch.setattr(google_http, "_dial", dial)

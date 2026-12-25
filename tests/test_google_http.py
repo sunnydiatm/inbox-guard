@@ -1,3 +1,4 @@
+import socket
 import ssl
 import time
 
@@ -8,7 +9,7 @@ from inbox_guard import google_http
 from inbox_guard.google_http import GoogleError, Problem, get_gmail, post_oauth
 
 LIST = "/gmail/v1/users/me/messages"
-REAL_CONTEXT = google_http._context
+REAL_CONTEXT, REAL_DIAL = google_http._context, google_http._dial
 
 
 def fails(problem, function, *arguments, **options):
@@ -121,7 +122,7 @@ def test_a_certificate_for_another_host_is_refused(google, monkeypatch, tmp_path
 
 
 def test_no_network(monkeypatch):
-    def fail(_host):
+    def fail(*_):
         raise OSError("SECRET")
 
     monkeypatch.setattr(google_http, "_dial", fail)
@@ -165,3 +166,87 @@ def test_reasons_come_from_both_lists(google):
     reply = get_gmail("messages", {}, "TOKEN")
     assert reply.reasons() == {"a", "b"}
     assert "SECRET" not in repr(reply)
+
+
+def test_all_addresses_share_the_time_for_connecting(monkeypatch):
+    """Addresses that never answer leave time for one that does."""
+    limits = []
+
+    class Socket:
+        def __init__(self, *_):
+            pass
+
+        def settimeout(self, seconds):
+            limits.append(seconds)
+
+        def connect(self, address):
+            if address == "dead":
+                time.sleep(limits[-1])
+                raise TimeoutError("SECRET")
+
+        def close(self):
+            pass
+
+    def answers(*addresses):
+        found = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", a) for a in addresses]
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *_, **__: found)
+
+    monkeypatch.setattr(socket, "socket", Socket)
+    answers("dead", "dead", "good")
+    REAL_DIAL(GMAIL, 0.6)
+    assert limits[0] == pytest.approx(0.2, abs=0.05)
+    assert limits[-1] == google_http.IDLE_SECONDS
+    answers(*["dead"] * 5)
+    start = time.monotonic()
+    with pytest.raises(OSError):
+        REAL_DIAL(GMAIL, 0.5)
+    assert time.monotonic() - start < 1
+
+
+def test_connecting_counts_for_the_time_limit(google, monkeypatch):
+    dial, asked = google_http._dial, []
+
+    def slow(host, seconds):
+        asked.append(seconds)
+        time.sleep(0.3)
+        return dial(host, seconds)
+
+    monkeypatch.setattr(google_http, "_dial", slow)
+    google.answers[LIST] = [(200, {})]
+    fails(Problem.UNREACHABLE, get_gmail, "messages", {}, "TOKEN", seconds=0.2)
+    get_gmail("messages", {}, "TOKEN")
+    assert asked == [0.2, google_http.CONNECT_SECONDS]
+
+
+def test_no_memory_for_a_reply(google, monkeypatch):
+    def full(*_):
+        raise MemoryError("SECRET")
+
+    google.answers[LIST] = [(200, {})]
+    reply = get_gmail("messages", {}, "TOKEN")
+    monkeypatch.setattr(google_http.json, "loads", full)
+    fails(Problem.TOO_LONG, reply.json)
+    monkeypatch.setattr(google_http.http.client.HTTPResponse, "read", full)
+    fails(Problem.TOO_LONG, get_gmail, "messages", {}, "TOKEN")
+
+
+@pytest.mark.parametrize("content", [None, b"", b"SECRET"])
+def test_without_the_systems_certificates_nothing_is_sent(
+    google, monkeypatch, tmp_path, certificate, content
+):
+    """It never falls back to the ones that the environment names."""
+    file = tmp_path / "cert.pem"
+    if content is not None:
+        file.write_bytes(content)
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
+    places = ssl.DefaultVerifyPaths("", "", "", str(file), "", str(tmp_path / "none"))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: places)
+    REAL_CONTEXT.cache_clear()
+    monkeypatch.setattr(google_http, "_context", REAL_CONTEXT)
+    fails(Problem.NO_CERTIFICATES, get_gmail, "messages", {}, "TOKEN")
+    assert not google.requests
+
+
+def test_the_system_has_certificates():
+    REAL_CONTEXT.cache_clear()
+    assert REAL_CONTEXT().verify_mode is ssl.CERT_REQUIRED

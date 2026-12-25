@@ -37,7 +37,11 @@ def main(arguments: list[str] | None = None) -> int:
             print("Signed out." if sign_out() else "You weren't signed in.")
             return 0
         print("Your browser opens now. Sign in there and allow reading email.")
-        print("Stop with Ctrl+C.")
+        if options.with_settings:
+            print("Stop with Ctrl+C.")
+        else:
+            print("If Google's page says that the scope is invalid, stop with Ctrl+C")
+            print("and run this again with --with-settings.")
         sign_in(Scope.WITH_SETTINGS if options.with_settings else Scope.MESSAGES)
     except GoogleError as error:
         print(f"Failed: {error}")

@@ -12,7 +12,10 @@ import os
 import queue
 import re
 import secrets
+import socket
 import stat
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -23,7 +26,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from inbox_guard.google_http import TOKEN, GoogleError, Problem, Reply, post_oauth
+from inbox_guard.google_http import (
+    TIMEOUT_SECONDS,
+    TOKEN,
+    GoogleError,
+    Problem,
+    Reply,
+    post_oauth,
+)
 
 FOLDER = Path.home() / "Library/Application Support/inbox-guard"
 CLIENT_FILE = "client_secret.json"
@@ -33,7 +43,9 @@ MAX_FILE_BYTES = 100_000
 
 SIGN_IN_PAGE = "https://accounts.google.com/o/oauth2/v2/auth"
 SIGN_IN_SECONDS = 300
-CONNECTION_SECONDS = 10  # for one connection from the browser
+# For connections from the browser. Any program or website can open some.
+CONNECTION_SECONDS = 10
+MAX_CONNECTIONS = 20
 
 _CLIENT_ID = re.compile(r"[A-Za-z0-9._-]{1,200}\.apps\.googleusercontent\.com")
 _CODE = re.compile(r"[\x21-\x7e]{1,4096}")
@@ -58,35 +70,53 @@ def sign_in(scope: Scope = Scope.MESSAGES) -> None:
     client = _client()
     verifier = secrets.token_urlsafe(64)
     code, redirect = _ask_in_browser(client["client_id"], scope, verifier)
-    reply = post_oauth(
-        "/token",
-        client
-        | {
-            "grant_type": "authorization_code",
-            "code": code,
-            "code_verifier": verifier,
-            "redirect_uri": redirect,
-        },
-    )
-    if reply.status != 200:
-        raise GoogleError(_token_problem(reply, Problem.SIGN_IN_FAILED))
-    data = reply.json()
-    refresh = data.get("refresh_token")
+    form = client | {
+        "grant_type": "authorization_code",
+        "code": code,
+        "code_verifier": verifier,
+        "redirect_uri": redirect,
+    }
+    data = {}
     try:
+        reply = post_oauth("/token", form)
+        if reply.status != 200:
+            raise GoogleError(_token_problem(reply, Problem.SIGN_IN_FAILED))
+        data = reply.json()
         _check_granted(data, scope)
         _access_token(data)
+        refresh = data.get("refresh_token")
         if not _is_token(refresh):
             raise GoogleError(Problem.UNREADABLE)
         _save_token({"scope": scope.value, "refresh_token": refresh})
-    except GoogleError:
-        # It won't be used, so it shouldn't stay valid either.
-        unused = refresh if _is_token(refresh) else data.get("access_token")
-        if _is_token(unused):
-            _revoke(unused)
+    except BaseException:  # also Ctrl+C
+        _discard(data)
         raise
 
 
-def access_token() -> AccessToken:
+def _discard(data: dict) -> None:
+    """Revoke a new token that won't be used, unless that could do harm.
+
+    Revoking may end every sign-in of this app and account at Google, also the one that
+    is saved and works. So then it is only done for a token that allows more than
+    reading, or doesn't say what it allows.
+    """
+    tokens = [data.get(name) for name in ("refresh_token", "access_token")]
+    unused = next(filter(_is_token, tokens), None)
+    if unused is None:
+        return
+    granted = data.get("scope")
+    only_reads = isinstance(granted, str) and set(granted.split()) <= set(Scope)
+    if only_reads:
+        try:
+            works = _saved_token() is not None
+        except GoogleError as error:
+            works = error.problem is not Problem.TOKEN_FILE  # that means damaged
+        if works:
+            return
+    _revoke(unused)
+
+
+def access_token(seconds: float = TIMEOUT_SECONDS) -> AccessToken:
     """A new access token. It is kept in memory only. Raises GoogleError.
 
     This reads the files every time, so a running app notices a new sign-in.
@@ -96,35 +126,35 @@ def access_token() -> AccessToken:
         raise GoogleError(Problem.NOT_SIGNED_IN)
     scope, refresh = saved
     form = _client() | {"grant_type": "refresh_token", "refresh_token": refresh}
-    reply = post_oauth("/token", form)
+    reply = post_oauth("/token", form, seconds)
     if reply.status != 200:
         raise GoogleError(_token_problem(reply, Problem.REVOKED))
     data = reply.json()
-    _check_granted(data, scope)
+    if "scope" in data:  # without it, the scope is unchanged (RFC 6749, section 5.1)
+        _check_granted(data, scope)
     return _access_token(data)
 
 
 def sign_out() -> bool:
     """Revoke the access at Google and delete the token. False if there was none.
 
-    The file is deleted in any case. If Google couldn't revoke the access, this raises
+    The files are deleted in any case. If Google couldn't revoke the access, this raises
     GoogleError afterwards, with what the user can do about it.
     """
-    saved = damaged = None
-    try:
-        saved = _saved_token()
-    except GoogleError as error:
-        if error.problem is not Problem.TOKEN_FILE:
-            raise
-        damaged = True
-    if saved is None and not damaged:
-        _delete_token()  # a part of one may be left from a crash
-        return False
-    revoked = saved is not None and _revoke(saved[1])
+    tokens, damaged = set(), False
+    for name in (TOKEN_FILE, NEW_TOKEN_FILE):  # the second one is left from a crash
+        try:
+            if saved := _saved_token(name):
+                tokens.add(saved[1])
+        except GoogleError as error:
+            if error.problem is not Problem.TOKEN_FILE:
+                raise
+            damaged = True
+    revoked = [_revoke(token) for token in tokens]
     _delete_token()
-    if not revoked:
+    if damaged or not all(revoked):
         raise GoogleError(Problem.NOT_REVOKED)
-    return True
+    return bool(tokens)
 
 
 # Google's replies
@@ -193,9 +223,15 @@ def _ask_in_browser(client_id: str, scope: Scope, verifier: str) -> tuple[str, s
         server = None
     if server is None:
         raise GoogleError(Problem.NO_LISTENER)
+    started = False
     try:
         redirect = f"http://127.0.0.1:{server.server_port}"
-        threading.Thread(target=server.serve_forever, args=[0.1], daemon=True).start()
+        run = threading.Thread(target=server.serve_forever, args=[0.1], daemon=True)
+        with suppress(RuntimeError):  # there is no room for another thread
+            run.start()
+            started = True
+        if not started:
+            raise GoogleError(Problem.NO_LISTENER)
         challenge = hashlib.sha256(verifier.encode()).digest()
         query = {
             "client_id": client_id,
@@ -214,7 +250,8 @@ def _ask_in_browser(client_id: str, scope: Scope, verifier: str) -> tuple[str, s
         with suppress(queue.Empty):
             answer = server.answers.get(timeout=SIGN_IN_SECONDS)
     finally:
-        server.shutdown()
+        if started:  # otherwise this would wait for ever
+            server.shutdown()
         server.server_close()
     if answer is None:
         raise GoogleError(Problem.TOO_LATE)
@@ -225,8 +262,19 @@ def _ask_in_browser(client_id: str, scope: Scope, verifier: str) -> tuple[str, s
 
 def _open_browser(url: str) -> bool:
     try:
-        return webbrowser.open(url)
-    except (OSError, webbrowser.Error):
+        if sys.platform != "darwin":
+            return webbrowser.open(url)
+        # The default browser. Python's own way would start the program that the
+        # BROWSER variable names, with the address where other programs can see it.
+        done = subprocess.run(
+            ["/usr/bin/osascript"],
+            input=f'open location "{url}"'.encode(),  # urlencode() leaves no quote
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+        return done.returncode == 0
+    except (OSError, subprocess.SubprocessError, webbrowser.Error):
         return False
 
 
@@ -249,11 +297,37 @@ class _Listener(ThreadingHTTPServer):
         self.answers: queue.Queue[str | Problem] = queue.Queue(1)
         self._lock = threading.Lock()
         self._answered = False
+        self._open: dict[socket.socket, float] = {}  # and when each one started
 
     def is_first(self) -> bool:
         with self._lock:
             first, self._answered = not self._answered, True
         return first
+
+    def process_request(self, request, address):
+        with self._lock:
+            self._open[request] = time.monotonic()
+            # The oldest have to go, as the browser's is a new one.
+            too_many = list(self._open)[:-MAX_CONNECTIONS]
+        self._end(too_many)
+        super().process_request(request, address)
+
+    def service_actions(self):  # the server calls this all the time
+        latest = time.monotonic() - self.RequestHandlerClass.timeout
+        with self._lock:
+            late = [sock for sock, start in self._open.items() if start < latest]
+        self._end(late)
+
+    def shutdown_request(self, request):
+        with self._lock:
+            self._open.pop(request, None)
+        super().shutdown_request(request)
+
+    def _end(self, connections: list[socket.socket]) -> None:
+        """Their own threads then notice it, and close them."""
+        for sock in connections:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
 
     def handle_error(self, *_):  # the original prints a traceback
         pass
@@ -265,7 +339,7 @@ NOT_PART = "This isn't part of the sign-in."
 
 class _Handler(BaseHTTPRequestHandler):
     server: _Listener
-    timeout = CONNECTION_SECONDS
+    timeout = CONNECTION_SECONDS  # for each wait, and in the server for all together
 
     def do_GET(self):
         answer = self._answer()
@@ -349,8 +423,8 @@ def _client() -> dict[str, str]:
     return {"client_id": client_id, "client_secret": secret}
 
 
-def _saved_token() -> tuple[Scope, str] | None:
-    data = _read(TOKEN_FILE, Problem.TOKEN_FILE)
+def _saved_token(name: str = TOKEN_FILE) -> tuple[Scope, str] | None:
+    data = _read(name, Problem.TOKEN_FILE)
     if data is None:
         return None
     scope, refresh = data.get("scope"), data.get("refresh_token")
@@ -408,14 +482,17 @@ def _save_token(data: dict[str, str]) -> None:
         new.unlink(missing_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         with open(os.open(new, flags, 0o600), "wb") as file:
+            os.fchmod(file.fileno(), 0o600)  # the umask may have taken more away
             file.write(json.dumps(data).encode())
             file.flush()
             os.fsync(file.fileno())
         os.replace(new, FOLDER / TOKEN_FILE)
-    except OSError:
-        failed = True
+    except BaseException as error:  # also Ctrl+C
         with suppress(OSError):
             new.unlink(missing_ok=True)
+        if not isinstance(error, OSError):
+            raise
+        failed = True
     if failed:
         raise GoogleError(Problem.FILE)
 
