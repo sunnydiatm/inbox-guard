@@ -248,6 +248,9 @@ MORE = f"{Scope.MESSAGES.value} https://www.googleapis.com/auth/gmail.modify"
         # A token that may allow a change is worse than signing in again.
         ({"scope": MORE}, Problem.WRONG_SCOPE, True),
         ({"scope": None}, Problem.WRONG_SCOPE, True),
+        ({"scope": ""}, Problem.WRONG_SCOPE, True),
+        ({"scope": "  "}, Problem.WRONG_SCOPE, True),
+        ({"scope": [Scope.MESSAGES.value]}, Problem.WRONG_SCOPE, True),
     ],
 )
 def test_an_unused_token_with_an_older_sign_in(
@@ -586,6 +589,38 @@ def test_sign_out_deletes_a_damaged_token(signed_in, name):
     assert os.listdir(google_sign_in.FOLDER) == ["client_secret.json"]
 
 
+@pytest.mark.parametrize("bad", ["token.json", "token.json.new"])
+@pytest.mark.parametrize("kind", ["link", "unreadable", "pipe"])
+def test_sign_out_does_all_it_can_if_a_file_is_bad(signed_in, tmp_path, bad, kind):
+    signed_in.answers["/revoke"] = [(200, {})]
+    good = {"token.json": "token.json.new", "token.json.new": "token.json"}[bad]
+    write(good, {"scope": Scope.MESSAGES.value, "refresh_token": REFRESH})
+    path(bad).unlink(missing_ok=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_bytes(b"SECRET")
+    if kind == "link":
+        path(bad).symlink_to(elsewhere)
+    elif kind == "pipe":
+        os.mkfifo(path(bad))
+    else:
+        write(bad, b"SECRET", mode=0)
+    fails(Problem.NOT_REVOKED, sign_out)
+    assert signed_in.queries("/revoke") == [{"token": [REFRESH]}]
+    assert os.listdir(google_sign_in.FOLDER) == ["client_secret.json"]
+    assert elsewhere.read_bytes() == b"SECRET"
+
+
+def test_sign_out_deletes_nothing_in_a_folder_that_is_a_link(signed_in, tmp_path):
+    google_sign_in.FOLDER.rename(tmp_path / "elsewhere")
+    google_sign_in.FOLDER.symlink_to(tmp_path / "elsewhere")
+    fails(Problem.UNSAFE_FILE, sign_out)
+    assert (tmp_path / "elsewhere" / "token.json").exists()
+
+
+def test_sign_out_without_a_folder():
+    assert sign_out() is False
+
+
 def test_sign_out_revokes_a_token_that_a_crash_left(signed_in):
     signed_in.answers["/revoke"] = [(200, {})]
     left = {"scope": Scope.MESSAGES.value, "refresh_token": "left"}
@@ -639,7 +674,14 @@ def test_the_script_stops_quietly(monkeypatch, capsys):
 
     monkeypatch.setattr(script, "sign_in", stop)
     assert script.main([]) == 1
-    assert "Stopped." in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "Stopped." in printed
+    assert "may have\nbeen saved" in printed
+    assert "--sign-out" in printed
+
+    monkeypatch.setattr(script, "sign_out", lambda: stop(None))
+    assert script.main(["--sign-out"]) == 1
+    assert "You may still be signed in." in capsys.readouterr().out
 
 
 def test_an_error_holds_only_its_fixed_text():

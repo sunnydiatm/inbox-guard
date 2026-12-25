@@ -1,11 +1,46 @@
+import re
 import socket
 import ssl
+import sys
 
 import pytest
 from fake_google import GMAIL, OAUTH, FakeGoogle, make_certificate
 
 from inbox_guard import datasets, gmail, google_http, google_sign_in, local_model
 from scripts import score_final
+
+# Programs that open a browser. "open" and "osascript" are the ones on a Mac.
+BROWSERS = re.compile(
+    r"(?:^|[\s/;&|'\"])(?:osascript|open|xdg-open|gio|gvfs-open|kde-open\d?|wslview|"
+    r"sensible-browser|x-www-browser|www-browser|firefox|chromium|chromium-browser|"
+    r"google-chrome(?:-stable)?|safari|Google Chrome)(?:$|[\s;&|'\"])",
+    re.IGNORECASE,
+)
+STARTS = {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn"}
+
+
+def starts_a_browser(event, arguments):
+    if event == "webbrowser.open":
+        return True
+    if event not in STARTS:
+        return False
+    words = []
+    for value in arguments[:2]:  # the program, and its arguments or the command
+        words += value if isinstance(value, list | tuple) else [value]
+    texts = (w.decode(errors="replace") if isinstance(w, bytes) else w for w in words)
+    return any(BROWSERS.search(str(text)) for text in texts)
+
+
+def no_browser(event, arguments):
+    """Python calls this before it starts any program, however a test does that.
+
+    It can't be removed again, so a test can't switch it off by accident.
+    """
+    if starts_a_browser(event, arguments):
+        raise AssertionError("a test tried to open a browser")
+
+
+sys.addaudithook(no_browser)
 
 REAL_FILES = {file.name for file in datasets.FILES}
 

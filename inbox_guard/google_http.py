@@ -86,8 +86,8 @@ class Problem(StrEnum):
         'project is in "Testing", this happens every 7 days'
     )
     NOT_REVOKED = (
-        "the sign-in was deleted from this computer, but not revoked at Google. Remove "
-        "the app's access at https://myaccount.google.com/connections"
+        "the sign-in files were deleted, but the access may still be valid. Remove it "
+        "at https://myaccount.google.com/connections"
     )
     # Requests
     UNREACHABLE = "Google can't be reached, or took too long"
@@ -95,8 +95,9 @@ class Problem(StrEnum):
         "the connection to Google isn't safe: its certificate can't be verified"
     )
     NO_CERTIFICATES = (
-        "the connection to Google can't be checked: this computer's own list of "
-        "certificates can't be read"
+        "the connection to Google can't be checked, because Python finds no "
+        "certificates. If Python came from python.org, open its folder in Applications "
+        'and run "Install Certificates.command"'
     )
     NO_TIME_LIMIT = "the time limit for Google can't be set"
     TOO_LONG = "Google's reply is too long"
@@ -229,11 +230,11 @@ def _send(
         connection.request(method, target, body, headers)
         response = connection.getresponse()
         if response.status == 200:
-            data = response.read(max_bytes + 1)
+            data = _read(response, max_bytes + 1)
             if len(data) > max_bytes:
                 problem = Problem.TOO_LONG
         else:
-            data = response.read(MAX_SMALL_REPLY_BYTES)
+            data = _read(response, MAX_SMALL_REPLY_BYTES)
         reply = Reply(response.status, data)
     except ssl.SSLCertVerificationError:
         problem = Problem.CERTIFICATE
@@ -252,6 +253,21 @@ def _send(
     if problem:
         raise GoogleError(problem)
     return reply
+
+
+def _read(response: http.client.HTTPResponse, most: int) -> bytes:
+    """The reply's body, up to about this many bytes.
+
+    response.read(most) can go on without an end, if a reply in chunks gives a negative
+    size for one. read1() never gives more than what has just arrived.
+    """
+    data = bytearray()
+    while len(data) < most:
+        part = response.read1(min(most - len(data), 65_536))
+        if not part:
+            break
+        data += part
+    return bytes(data)
 
 
 def _dial(host: str, seconds: float) -> socket.socket:

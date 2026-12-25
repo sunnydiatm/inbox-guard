@@ -172,6 +172,12 @@ def test_mail_that_is_moved_into_the_inbox_is_not_new(mailbox, labels, order, pa
     assert Gmail().inbox_ids("800-1000").ids == ["b1"]
 
 
+def test_an_added_label_without_a_name_may_be_the_inbox(mailbox):
+    unnamed = {"labelsAdded": [{"message": {"id": "c1", "labelIds": ["INBOX"]}}]}
+    mailbox.answers[HISTORY] = [history(delivered("c1"), unnamed, delivered("b1"))]
+    assert Gmail().inbox_ids("800-1000").ids == ["b1"]
+
+
 def test_another_label_does_not_matter(mailbox):
     records = [delivered("b1"), labelled("b1", "STARRED"), labelled("c1", "INBOX")]
     mailbox.answers[HISTORY] = [history(*records)]
@@ -205,52 +211,75 @@ def test_an_old_history_id_falls_back_to_the_time(mailbox, clock):
     assert mailbox.queries(LIST)[2]["q"] == ["after:1000"]
 
 
+@pytest.mark.parametrize("limit", ["MAX_REPLY_BYTES", "MAX_PAGES"])
+def test_a_history_that_is_too_long_falls_back_too(mailbox, clock, monkeypatch, limit):
+    """It would be too long again every time."""
+    records = [{"id": "1", "messages": [{"id": "SECRET"}]}] * 100
+    long = [history(*records, nextPageToken=f"p{n}") for n in range(3)]
+    mailbox.answers[HISTORY] = long
+    mailbox.answers[LIST] = [ids("a1")]
+    mailbox.answers[LIST + "/a1"] = [full(raw=None)]
+    if limit == "MAX_PAGES":
+        monkeypatch.setattr(gmail, "MAX_PAGES", 2)
+    else:
+        real = gmail.get_gmail
+
+        def small(path, query, token, _max_bytes, seconds):
+            return real(path, query, token, 1000, seconds)
+
+        monkeypatch.setattr(gmail, "get_gmail", small)
+    listing = Gmail().inbox_ids("800-1000")
+    assert listing == Listing(["a1"], f"77-{NOW - 3600}", True)
+
+
 def test_the_time_never_goes_back_to_before_the_first_start(mailbox, clock):
     mailbox.answers[HISTORY] = [(404, error("notFound"))]
-    mailbox.answers[LIST] = [ids()]
-    assert Gmail().inbox_ids(f"800-{NOW - 60}").cursor == f"-{NOW - 60}"
-    assert mailbox.queries(LIST)[1]["q"] == [f"after:{NOW - 60}"]
+    mailbox.answers[LIST] = [ids("a1")]
+    mailbox.answers[LIST + "/a1"] = [full(raw=None)]
+    assert Gmail().inbox_ids(f"800-{NOW - 60}").cursor == f"77-{NOW - 60}"
+    assert mailbox.queries(LIST)[2]["q"] == [f"after:{NOW - 60}"]
 
 
 def test_a_mailbox_without_messages(mailbox, clock):
     mailbox.answers[LIST] = [ids()]
     listing = Gmail().inbox_ids(None)
-    assert listing == Listing([], f"-{NOW}", False)
+    assert listing == Listing([], "-0", False)
+    # All mail that comes is new, even if the clock here is ahead.
+    assert Gmail().inbox_ids(listing.cursor) == Listing([], "-0", True)
+    assert all("q" not in query for query in mailbox.queries(LIST))
     mailbox.answers[LIST] = [ids("a1")]
     mailbox.answers[LIST + "/a1"] = [full(raw=None)]
-    assert Gmail().inbox_ids(listing.cursor) == Listing(["a1"], f"77-{NOW}", True)
+    assert Gmail().inbox_ids(listing.cursor) == Listing(
+        ["a1"], f"77-{NOW - 3600}", True
+    )
     assert HISTORY not in mailbox.paths()
 
 
 def test_the_newest_message_was_just_deleted(mailbox, clock):
     mailbox.answers[LIST] = [ids("a1"), ids("a2")]
-    mailbox.answers[LIST + "/a2"] = [full(raw=None, message_id="a2")]
-    assert Gmail().inbox_ids(None).cursor == f"77-{NOW}"
+    assert Gmail().inbox_ids(None) == Listing([], f"-{NOW}", False)
 
 
 def test_mail_that_arrives_during_the_first_start_is_not_skipped(mailbox, clock):
-    """The history id of a message that is no longer the newest could be too new."""
+    """Both history ids could be too new, so the next listing goes by the time."""
     mailbox.answers[LIST] = [ids("a1"), ids("a2")]
-    mailbox.answers[LIST + "/a1"] = [full(raw=None, historyId="99")]
-    mailbox.answers[LIST + "/a2"] = [full(raw=None, message_id="a2")]
-    assert Gmail().inbox_ids(None).cursor == f"77-{NOW}"
-
-
-def test_mail_that_never_stops_arriving(mailbox, clock):
-    """Then there is no history id, and the next listing goes by the time."""
-    mailbox.answers[LIST] = [ids("a1"), ids("a2")] * 3
     mailbox.answers[LIST + "/a1"] = [full(raw=None)]
-    assert Gmail().inbox_ids(None) == Listing([], f"-{NOW}", False)
+    mailbox.answers[LIST + "/a2"] = [full(raw=None, message_id="a2")]
+    listing = Gmail().inbox_ids(None)
+    assert listing == Listing([], f"-{NOW}", False)
+    assert Gmail().inbox_ids(listing.cursor) == Listing(["a2"], f"77-{NOW}", True)
+    assert mailbox.queries(LIST)[-1]["q"] == [f"after:{NOW}"]
 
 
 @pytest.mark.parametrize("history_id", ["800", ""])
 def test_a_time_in_the_future_is_not_carried_on(mailbox, clock, history_id):
     mailbox.answers[HISTORY] = [(200, {"historyId": "801"})]
-    mailbox.answers[LIST] = [ids()]
+    mailbox.answers[LIST] = [ids("a1")]
+    mailbox.answers[LIST + "/a1"] = [full(raw=None)]
     listing = Gmail().inbox_ids(f"{history_id}-{NOW + 99_999}")
     assert listing.cursor.endswith(f"-{NOW - 3600}")
     if not history_id:
-        assert mailbox.queries(LIST)[1]["q"] == [f"after:{NOW - 3600}"]
+        assert mailbox.queries(LIST)[2]["q"] == [f"after:{NOW - 3600}"]
 
 
 # The time limit of a whole call

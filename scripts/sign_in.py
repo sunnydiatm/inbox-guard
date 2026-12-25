@@ -48,6 +48,11 @@ def main(arguments: list[str] | None = None) -> int:
         return 1
     except KeyboardInterrupt:
         print("\nStopped.")
+        if options.sign_out:
+            print("You may still be signed in. Run this again.")
+        else:
+            print("If you had already allowed it in the browser, the sign-in may have")
+            print("been saved. To remove it, run this with --sign-out.")
         return 1
     print("Signed in. The app can read email, but Google won't let it change any.")
     return 0

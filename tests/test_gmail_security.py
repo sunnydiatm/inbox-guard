@@ -95,6 +95,47 @@ def test_ctrl_c_while_saving_leaves_no_token(google, browser, monkeypatch):
     assert google.queries("/revoke") == [{"token": [REFRESH]}]
 
 
+@pytest.mark.parametrize("old", [False, True])
+@pytest.mark.parametrize("after", [False, True])
+def test_ctrl_c_around_the_last_step(google, browser, monkeypatch, old, after):
+    """Afterwards the new sign-in is either saved as a whole or not there at all."""
+    write("client_secret.json", CLIENT)
+    scope = google_sign_in.Scope.MESSAGES.value
+    if old:
+        write("token.json", {"scope": scope, "refresh_token": "old"})
+    google.answers["/token"] = [(200, granted())]
+    google.answers["/revoke"] = [(200, {})]
+    replace = os.replace
+
+    def stop(*arguments):
+        if after:
+            replace(*arguments)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(google_sign_in.os, "replace", stop)
+    with pytest.raises(KeyboardInterrupt):
+        sign_in()
+    assert not path("token.json.new").exists()
+    saved = google_sign_in._saved_token()
+    expected = REFRESH if after else "old" if old else None
+    assert (saved and saved[1]) == expected
+    # What isn't saved is revoked, unless that could end the older sign-in.
+    revoked = [] if after or old else [{"token": [REFRESH]}]
+    assert google.queries("/revoke") == revoked
+
+
+def test_sign_out_with_a_folder_in_the_way(google):
+    scope = google_sign_in.Scope.MESSAGES.value
+    write("token.json", {"scope": scope, "refresh_token": REFRESH})
+    path("token.json.new").mkdir()
+    google.answers["/revoke"] = [(200, {})]
+    with pytest.raises(GoogleError) as caught:
+        sign_out()
+    assert caught.value.problem is Problem.FILE
+    assert google.queries("/revoke") == [{"token": [REFRESH]}]
+    assert not path("token.json").exists()
+
+
 def test_sign_out_after_a_crash_does_not_claim_there_was_no_sign_in(google):
     write(
         "token.json.new",

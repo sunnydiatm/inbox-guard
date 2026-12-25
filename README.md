@@ -56,8 +56,8 @@ The app needs its own sign-in credentials, which you create at Google for free. 
 1. Open the [Google Cloud console](https://console.cloud.google.com/), signed in with the Gmail account, and create a project.
 2. Under "APIs & Services", open the library, find the **Gmail API** and turn it on.
 3. Set up the consent screen (also called "Google Auth Platform"). The app name can be anything, such as "Inbox guard". The support email and
-   the contact address are your own. Choose **External** as the audience, and add your own address as a **test user**. Leave the app in
-   "Testing".
+   the contact address are your own. Choose **External** as the audience. When the form is finished, open the **Audience** page and add your
+   own address as a **test user**. Leave the app in "Testing".
 4. Under "Clients" or "Credentials", create an OAuth client of the type **Desktop app**. **Download its JSON file right then:** Google may not
    show the secret again. If you missed it, create a new client.
 5. Move the file to this folder, under this exact name. If Downloads holds several `client_secret_` files, the second command fails: delete
@@ -74,8 +74,11 @@ The app needs its own sign-in credentials, which you create at Google for free. 
 **Never share the client file, or `token.json`, which the sign-in saves next to it.** Don't put them in this repo or in a chat. With the
 token, somebody can read your email.
 
-If Google's page says that the scope is invalid, stop the command with Ctrl+C and run it again with `--with-settings`. That asks for the wider permission, which
-also allows reading your Gmail settings, but still no changes. While the app is in "Testing", Google ends the sign-in after 7 days, and you
+If Google's page says "Access blocked", your address is probably missing from the test users. Stop the command with Ctrl+C, add the address
+on the Audience page and try again.
+
+If Google's page says that the scope is invalid, stop the command with Ctrl+C and run it again with `--with-settings`. That asks for the
+wider permission, which also allows reading your Gmail settings, but still no changes. While the app is in "Testing", Google ends the sign-in after 7 days, and you
 have to sign in again.
 
 ## Commands

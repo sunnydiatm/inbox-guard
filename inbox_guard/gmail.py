@@ -84,12 +84,13 @@ class Gmail:
         listed again, and it may have left the inbox since.
 
         The caller has to save the cursor only together with the ids, never decide twice
-        on an id, and drop the cursor if another account signs in.
+        on an id, and drop the cursor if another account signs in. It also has to limit
+        how often it tries one message: a very large one on a slow line fails each time.
         """
         end = time.monotonic() + LISTING_SECONDS
         now = int(time.time())
         if cursor is None:
-            return Listing([], f"{self._recent_history_id(end)}-{now}", False)
+            return Listing([], _cursor(self._recent_history_id(end), now), False)
         known = isinstance(cursor, str) and _CURSOR.fullmatch(cursor)
         if not known:
             raise GoogleError(Problem.BAD_ID)
@@ -101,15 +102,16 @@ class Gmail:
         if history_id:
             try:
                 ids, history_id = self._delivered_since(history_id, end)
-                return Listing(ids, f"{history_id}-{next_after}", False)
+                return Listing(ids, _cursor(history_id, next_after), False)
             except GoogleError as error:
-                if error.problem is not Problem.NOT_FOUND:
+                # A history that is too long would be so again every time.
+                if error.problem not in (Problem.NOT_FOUND, Problem.TOO_LONG):
                     raise
         # The new history id comes first. Mail that arrives in between is then listed
         # twice, and the other way round it would be missed.
         history_id = self._recent_history_id(end)
         ids = self._arrived_after(after, end)
-        return Listing(ids, f"{history_id}-{next_after}", True)
+        return Listing(ids, _cursor(history_id, next_after), True)
 
     def message(self, message_id: str) -> Message:
         """One message. Raises MessageGone if it was deleted."""
@@ -146,7 +148,9 @@ class Gmail:
                         added[message_id] = None
                 for item in _items(record, "labelsAdded"):
                     message_id = _message_id(item.get("message"))
-                    if INBOX in _labels(item):  # the labels that were added
+                    # These are the labels that were added. If they are missing, it may
+                    # have been INBOX, and then the email has to stay there.
+                    if "labelIds" not in item or INBOX in _labels(item):
                         moved.add(message_id)
             # The first page's, as mail can arrive while the others are read.
             newest = newest or _history_id(page)
@@ -155,26 +159,28 @@ class Gmail:
         return [i for i in added if i not in moved], newest
 
     def _arrived_after(self, seconds: int, end: float) -> list[str]:
-        query = {"labelIds": INBOX, "q": f"after:{seconds}", "maxResults": PAGE_SIZE}
+        query = {"labelIds": INBOX, "maxResults": PAGE_SIZE}
+        if seconds:
+            query["q"] = f"after:{seconds}"
         pages = self._pages("messages", query, end)
         ids = [_message_id(item) for page in pages for item in _items(page, "messages")]
         return list(dict.fromkeys(ids))
 
-    def _recent_history_id(self, end: float) -> str:
-        """A history id that is older than all mail from now on, or "" if there is none.
+    def _recent_history_id(self, end: float) -> str | None:
+        """A history id that is older than all mail from now on.
 
-        The mailbox's own one needs a wider permission, so this is the newest message's.
-        If that message changes after another one was delivered, its id would skip the
-        other one. So it only counts if the message is still the newest one afterwards.
+        It is None if the mailbox is empty, and "" if there is none that is surely old
+        enough. The mailbox's own one needs a wider permission, so this is the newest
+        message's. If another message arrives meanwhile, this one's can already be too
+        new, and so is the other one's.
         """
-        for _ in range(3):
-            newest = self._newest(end)
-            if newest is None:
-                break
-            with suppress(MessageGone):
-                history_id = _history_id(self._message(newest, "minimal", end))
-                if self._newest(end) == newest:
-                    return history_id
+        newest = self._newest(end)
+        if newest is None:
+            return None
+        with suppress(MessageGone):
+            history_id = _history_id(self._message(newest, "minimal", end))
+            if self._newest(end) == newest:
+                return history_id
         return ""
 
     def _newest(self, end: float) -> str | None:
@@ -249,6 +255,14 @@ class Gmail:
             if wait is None or time.monotonic() + wait >= end:
                 raise GoogleError(problem)
             time.sleep(wait)
+
+
+def _cursor(history_id: str | None, after: int) -> str:
+    """All mail in a mailbox that was empty is new, so then the time doesn't matter.
+
+    That helps if this computer's clock is ahead of Google's.
+    """
+    return f"{history_id or ''}-{0 if history_id is None else after}"
 
 
 def _left(end: float, longest: float) -> float:
