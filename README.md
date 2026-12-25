@@ -4,7 +4,8 @@ Filters unwanted email out of a Gmail inbox in the background, with a chat to co
 
 ## Status
 
-Work in progress. The filter has its three steps, and nothing here connects to a mailbox. What works now:
+Work in progress. The filter has its three steps. The app can sign in to Gmail and read an inbox, but this has only been tested against a
+made-up Google, and nothing filters a real inbox yet. What works now:
 
 - The decision type: keep, filter or unsure. Only a clear "filter" would move an email out of the inbox.
 - Downloading public email datasets, checking them, and splitting them into a tuning set and a final test set.
@@ -19,6 +20,7 @@ Work in progress. The filter has its three steps, and nothing here connects to a
   Replies are skipped: this step has no opinion on an email with an `In-Reply-To` or `References` header.
 - The third step: a local model in Ollama. It filters an email if the model finds junk at least about 4.5 times as likely as wanted. Replies
   are skipped here too. If Ollama is off when a filter is scored, the score isn't valid.
+- Signing in to Gmail, and a client that reads the inbox. It asks Google for permission to read only, so it can't change anything.
 
 **On the final test set, all three steps together filtered 2 of 3,315 good emails**, which passes the target of at most 1 in 200. They caught
 about 1 in 7 recent spam emails, and 42% of the spam from 2002. Read the [limits](docs/RESULTS.md#what-the-final-score-means) before relying on it:
@@ -47,6 +49,38 @@ ollama pull llama3.2
 
 The code accepts only the exact version that was measured. If Ollama ever offers a newer one, the filter says so and doesn't use it.
 
+### Gmail
+
+The app needs its own sign-in credentials, which you create at Google for free. Google sometimes renames these menus.
+
+1. Open the [Google Cloud console](https://console.cloud.google.com/), signed in with the Gmail account, and create a project.
+2. Under "APIs & Services", open the library, find the **Gmail API** and turn it on.
+3. Set up the consent screen (also called "Google Auth Platform"). The app name can be anything, such as "Inbox guard". The support email and
+   the contact address are your own. Choose **External** as the audience. When the form is finished, open the **Audience** page and add your
+   own address as a **test user**. Leave the app in "Testing".
+4. Under "Clients" or "Credentials", create an OAuth client of the type **Desktop app**. **Download its JSON file right then:** Google may not
+   show the secret again. If you missed it, create a new client.
+5. Move the file to this folder, under this exact name. If Downloads holds several `client_secret_` files, the second command fails: delete
+   the old ones first.
+
+   ```
+   mkdir -p ~/Library/Application\ Support/inbox-guard
+   mv ~/Downloads/client_secret_*.json ~/Library/Application\ Support/inbox-guard/client_secret.json
+   ```
+
+6. Run `uv run python scripts/sign_in.py`. Your browser opens. Google warns that it hasn't verified the app, which is expected for your own
+   one. Choose "Continue", or "Advanced" and then "Go to" with your app's name. Allow it to read your email.
+
+**Never share the client file, or `token.json`, which the sign-in saves next to it.** Don't put them in this repo or in a chat. With the
+token, somebody can read your email.
+
+If Google's page says "Access blocked", your address is probably missing from the test users. Stop the command with Ctrl+C, add the address
+on the Audience page and try again.
+
+If Google's page says that the scope is invalid, stop the command with Ctrl+C and run it again with `--with-settings`. That asks for the
+wider permission, which also allows reading your Gmail settings, but still no changes. While the app is in "Testing", Google ends the sign-in after 7 days, and you
+have to sign in again.
+
 ## Commands
 
 | Command | What it does |
@@ -57,6 +91,8 @@ The code accepts only the exact version that was measured. If Ollama ever offers
 | `uv run python scripts/score.py keep-everything` | Scores the named filter on the tuning set. `--help` lists the filters and options |
 | `caffeinate -i uv run python scripts/score_final.py <filter> --use-the-only-try` | Scores the finished filter on the final test set. **This works once, ever, and has been used.** See below |
 | `uv run python scripts/try_hostile_emails.py` | Sends made-up hostile emails to the real model and shows how far they move its confidence. Needs Ollama |
+| `uv run python scripts/sign_in.py` | Signs in to Gmail, to read email. Needs the [setup](#gmail) above |
+| `uv run python scripts/sign_in.py --sign-out` | Revokes the access at Google and deletes it from this computer |
 
 **The final run** was done on December 24, 2026, and the script now refuses another. This is how it was meant to be used: start it from a commit with no uncommitted changes. As soon as it says that the only try has started, commit
 `final-score.json`, alone. Change nothing else in the repo, and don't update Ollama or Python, until the report is there. If the run
