@@ -8,10 +8,17 @@ Usage: uv run python scripts/watch.py            runs until Ctrl+C
 It shows only counts and fixed text, except with --links, which prints message ids.
 """
 
+import sys
+
+if __name__ == "__main__":
+    # Ctrl+C can come at any time, even while something is imported. A traceback would
+    # show where this folder is, so there is never one.
+    sys.excepthook = lambda *_: print("Stopped.", file=sys.stderr)
+    sys.unraisablehook = lambda *_: None
+
 import argparse
 import logging
 import sqlite3
-import sys
 import time
 from collections import Counter
 from contextlib import suppress
@@ -20,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from inbox_guard.database import Database, State
+from inbox_guard.database import Database, State, WrongVersion
 from inbox_guard.gmail_mailbox import GmailMailbox
 from inbox_guard.google_http import GoogleError, Problem
 from inbox_guard.google_sign_in import access_token
@@ -48,6 +55,12 @@ MOVING_IS_ON = (
 )
 DATABASE_FAILED = (
     "The app's folder or its database can't be used. Check that the disk isn't full."
+)
+WRONG_VERSION = (
+    "The database is from another version of this app. If you have a newer version, "
+    "use that one. Otherwise stop all copies of the app and delete the database. That "
+    "deletes all decisions so far, your lists and the undo history:\n"
+    "rm ~/Library/Application\\ Support/inbox-guard/inbox-guard.sqlite3*"
 )
 AGAIN = "Fix this first, then start it again."
 # The text of NOT_SIGNED_IN has the command already.
@@ -100,6 +113,10 @@ def wait(seconds: float) -> None:
         time.sleep(STEP_SECONDS)
 
 
+def database_text(error: Exception) -> str:
+    return WRONG_VERSION if isinstance(error, WrongVersion) else DATABASE_FAILED
+
+
 def model_text(error: ModelError) -> str:
     text = f"The local model can't be used: {error}."
     if str(error) == ModelProblem.UNREACHABLE:
@@ -148,7 +165,7 @@ def one_round(guard: CountingGuard, mailbox: GmailMailbox) -> str | None:
     elif not outage and not counts:
         say_now("No new email.")
     if outage != Outage.OTHER_GUARD and (waiting := guard.waiting()):
-        say_now(f"Waiting to be checked: {waiting}.")
+        say_now(f"Waiting to be checked: {waiting}. The next round tries again.")
     if seen[ODD_ID]:
         say_now(f"{seen[ODD_ID]} {ODD_ID}.")
     if outage:
@@ -166,8 +183,8 @@ def watch(once: bool) -> int:
         return 1
     try:
         database = Database()
-    except (OSError, sqlite3.Error):
-        say(f"Not started. {DATABASE_FAILED}")
+    except (OSError, sqlite3.Error) as error:
+        say(f"Not started. {database_text(error)}")
         say(AGAIN)
         return 1
     try:
@@ -240,8 +257,8 @@ def main(arguments: list[str] | None = None) -> int:
                 say("Outages aren't saved. The window where it runs shows them.")
             return 0
         return watch(options.once)
-    except sqlite3.Error:
-        say(DATABASE_FAILED)
+    except sqlite3.Error as error:
+        say(database_text(error))
         say("Then run this again.")
         return 1
     except KeyboardInterrupt:

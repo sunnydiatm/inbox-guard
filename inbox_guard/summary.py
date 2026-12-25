@@ -66,6 +66,12 @@ def _rows() -> list[Row]:
     address = f"{path.absolute().as_uri()}?mode=rw"
     wait = database.LOCKED_SECONDS
     with closing(sqlite3.connect(address, uri=True, timeout=wait)) as db:
+        db.execute("BEGIN")  # as the program may just be filling a new file
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if not db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]:
+            return []
+        if version != database.VERSION:
+            raise database.WrongVersion("the database is from another version")
         columns = ", ".join(Row._fields)
         rows = db.execute(f"SELECT {columns} FROM messages ORDER BY number")
         return [Row(*row) for row in rows]

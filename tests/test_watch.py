@@ -17,7 +17,7 @@ from inbox_guard.decision import Decision, Verdict
 from inbox_guard.gmail_mailbox import GmailMailbox
 from inbox_guard.google_http import Problem
 from inbox_guard.google_sign_in import Scope
-from inbox_guard.guard import GAVE_UP, Guard
+from inbox_guard.guard import GAVE_UP, MODEL_CHECKS, Guard, Outage
 from inbox_guard.mailbox import MailboxError, MessageGone
 from inbox_guard.summary import GAP_NOTE
 from scripts import watch
@@ -361,7 +361,7 @@ def test_the_model_stops_and_comes_back(started, rounds, monkeypatch, capsys):
     assert waited == [5, 5, 10, 20, 30, 30, 5, 5]
     output = capsys.readouterr().out
     assert str(local_model.Problem.UNREACHABLE) in output
-    assert "Waiting to be checked: 2." in output
+    assert "Waiting to be checked: 2. The next round tries again." in output
     assert verdicts() == {"a1": "filter", "a2": "unsure"}
 
 
@@ -376,6 +376,41 @@ def test_a_broken_model_that_is_installed(started, model, capsys):
     model.status = 500
     assert watch.main(["--once"]) == 1
     assert "it failed or took too long" in capsys.readouterr().out
+
+
+def test_emails_that_fail_while_the_model_works(started, model, monkeypatch, capsys):
+    """After some checks of the model, the rest wait without losing a try."""
+    check = local_model.check_model
+
+    def fails_on_spam(raw):
+        if raw == SPAM:
+            raise local_model.ModelError(local_model.Problem.REFUSED)
+        return check(raw)
+
+    monkeypatch.setattr(local_model, "check_model", fails_on_spam)
+    for number in range(8):
+        started.arrive(f"a{number}", SPAM)
+    started.arrive("good")
+    assert watch.main(["--once"]) == 0  # the good one is still judged
+    output = capsys.readouterr().out
+    assert "Done: 1. Would filter: 0. Keep: 0. Unsure: 1. Not checked: 0." in output
+    assert "Waiting to be checked: 8." in output
+    found = records()
+    assert [found[f"a{n}"].tries for n in range(8)] == [1] * MODEL_CHECKS + [0] * 3
+    assert watch.main(["--summary"]) == 0
+    assert "Waiting to be checked: 8" in capsys.readouterr().out
+    for _ in range(10):
+        watch.main(["--once"])
+    # Each is counted once, however often it was tried.
+    output = capsys.readouterr().out
+    assert sum(map(int, re.findall(r"Not checked: (\d+)", output))) == 8
+    assert {record.verdict for record in records().values()} == {"unsure"}
+
+
+def test_another_program_that_takes_too_long(started, monkeypatch, capsys):
+    monkeypatch.setattr(Guard, "_round", lambda *_: Outage.BUSY)
+    assert watch.main(["--once"]) == 1
+    assert Outage.BUSY in capsys.readouterr().out
 
 
 class FakeTime:
@@ -534,6 +569,25 @@ def test_a_damaged_database(option, capsys):
     (database.FOLDER / database.FILE).write_bytes(b"SECRET" * 1000)
     assert watch.main([option]) == 1
     assert "SECRET" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("arguments", [[], ["--summary"], ["--links"]])
+def test_a_database_from_another_version(started, arguments, capsys):
+    db = sqlite3.connect(database.FOLDER / database.FILE)
+    db.execute("PRAGMA user_version = 99")
+    db.close()
+    assert watch.main(arguments) == 1
+    output = capsys.readouterr().out
+    assert "another version of this app" in output
+    assert "deletes all decisions so far" in output
+    assert "inbox-guard.sqlite3*" in output
+
+
+def test_the_summary_while_the_database_is_made(capsys):
+    database.FOLDER.mkdir()
+    (database.FOLDER / database.FILE).touch()
+    assert watch.main(["--summary"]) == 0
+    assert "Nothing is recorded yet." in capsys.readouterr().out
 
 
 def test_an_outage_of_the_database(started, monkeypatch, capsys):

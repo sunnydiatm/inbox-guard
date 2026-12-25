@@ -7,8 +7,15 @@ The README says what to set up at Google first. The app asks only for permission
 email. It prints no secret: if something fails, it says what, in fixed words.
 """
 
-import argparse
 import sys
+
+if __name__ == "__main__":
+    # Ctrl+C can come at any time, even while something is imported. A traceback would
+    # show where this folder is, so there is never one.
+    sys.excepthook = lambda *_: print("Stopped.", file=sys.stderr)
+    sys.unraisablehook = lambda *_: None
+
+import argparse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

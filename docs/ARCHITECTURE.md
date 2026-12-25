@@ -98,6 +98,7 @@ is wrong if not. Then it does a round every 5 minutes until Ctrl+C.
 - **A restart** goes on where it stopped, because each decision is saved at once. An email that was being checked is checked again.
   Stopping counts as one of its 3 tries.
 - **Two copies** do no harm. If one is in the middle of a round, the other says so and tries again after the usual wait.
+- **A database from another version** isn't used, also not for the summary. The program says how to delete it, and what is lost.
 - **The screen** shows counts and fixed text. `--summary` (`summary.py`) counts the decisions by the day they were made, and by reason.
   Emails found after a gap in the history that look unwanted are counted apart, because they would stay in the inbox. Only `--links` says which
   emails they are about: the time of the decision, the fixed reason, and a link to Gmail with the message id. Nothing is written to a log
