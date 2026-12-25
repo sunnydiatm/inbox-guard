@@ -17,8 +17,8 @@ only the user approves it.
 
 - [x] Public email datasets are chosen, with their licences and age noted, and split into tuning and final test sets
 - [x] Keep and block lists, then header signals, then the model, each scored on its own and together on the tuning set
-- [ ] On the final test set, at most 1 in 200 good emails is filtered. The share of spam caught is reported
-- [ ] Emails that try to instruct the model can't change anything except their own label
+- [x] On the final test set, at most 1 in 200 good emails is filtered. The share of spam caught is reported
+- [x] Emails that try to instruct the model can't change anything except their own label
 
 ## Phase 3: Gmail
 
@@ -27,6 +27,7 @@ only the user approves it.
   [What to check](ARCHITECTURE.md#gmails-sender-check)
 - [ ] **User:** approve sending a few made-up test emails to a Gmail account, to see how Gmail writes hostile values in that header.
   Normal mail can't show it. They are sent by hand, because the app itself never sends email
+- [ ] A huge email made of tiny headers can't hold up the filter ([the limit today](ARCHITECTURE.md#large-emails))
 - [ ] Labelling and undo work against a fake mailbox
 - [ ] **User:** create the Google sign-in credentials and approve access
 - [ ] It runs on the real inbox in watch-only mode, where it records decisions and moves nothing
