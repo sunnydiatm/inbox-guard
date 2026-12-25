@@ -60,7 +60,8 @@ takes effect even later than this isn't noticed, but the user can still undo it.
 **Errors:** an email gets 3 tries, one in each round, and then stays in the inbox for good. After an error of the mailbox or the model,
 the app finds out whose problem it is: it reads up to 3 emails that it could read before, or asks the model about a made-up text. If that
 works, the try counts and the round goes on. If not, it is an outage: the round ends, says so, and the try doesn't count. A database or
-a list that can't be used is an outage as well. If the database can't even record that a try doesn't count, that is done in the next round.
+a list that can't be used is an outage as well. If the database can't even record that a try doesn't count, that is done in the next round, but only if the app keeps running until
+then. An outage that is over by the time of the check can't be noticed, so that try counts.
 
 The model is asked about the made-up text at most 5 times in a round. After that, an email that fails in the model waits without
 losing a try, and no more second tries start in that round. New mail always goes first. If no email could ever be read, the app can't
@@ -75,9 +76,13 @@ a round to end, and gives up after 5 seconds if a change by another program take
 
 **Known limits:** an email that still waits, for example because the model is off, is judged later even if the user archived it and
 moved it back to the inbox meanwhile. An undo works then too. An email that takes the model down each time is never given up, and ends
-each round in which it is tried, after the new mail. A change to a list counts from the next round. The later round that looks for a
-late move can come only moments after the move, for example after a restart, and then misses one that is later still. A folder above the app's own can pass on a macOS access list that lets others read the files. Deleting a lock file by
-hand while the app runs makes its lock useless.
+each round in which it is tried. Its later tries come after the new mail, but its first one ends the round before the new mail behind it.
+With several such emails in each round, new mail waits longer and longer. If 5 or more new emails fail in the model in every round, they
+use up the 5 checks, and second tries wait until that stops. New good mail is still handled at once. In both cases the mail stays in the
+inbox, unfiltered. A change to a list counts from the next round. The later round that looks for a
+late move can come only moments after the move, for example after a restart, and then misses one that is later still. A folder above
+the app's own can pass on a macOS access list that lets others read the files. Deleting a lock file by hand while the app runs makes
+its lock useless.
 
 ## Safety
 
