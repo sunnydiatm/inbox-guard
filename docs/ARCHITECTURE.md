@@ -20,8 +20,8 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
      either: in the tuning set they are far more common in good mail than in spam. Replies, meaning any email with `In-Reply-To`
      or `References`, are skipped.
   3. A local Ollama model. It answers with one letter, wanted or junk, and the step uses how much more likely the model found one
-     than the other. Only a number above a fixed threshold filters. Anything else is no opinion, and so is a slow or unavailable
-     model, or an email with little text.
+     than the other. Only a number above a fixed threshold filters. Anything else is no opinion, and so is an email with little text.
+     If the model is slow or unavailable, the email waits in the inbox and is tried again.
      Replies, meaning any email with `In-Reply-To` or `References`, aren't sent to the model. The step can't keep an email either. The
      threshold was chosen on the tuning set.
 - **Mailbox:** the only code that talks to Gmail. It can list, read, move out of the inbox and undo that, and has no function to
@@ -33,28 +33,46 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
 
 ## One round of the guard
 
-`Guard.check_mail()` in `guard.py` does one round. Nothing starts it yet. It lists the new messages and stores their ids together with
-the place where the next listing goes on. Then it takes each unfinished message by itself:
+`Guard.check_mail()` in `guard.py` does one round. Nothing starts it yet. Only one guard can be in a round: a second one stops at once
+and says so. The round lists the new messages and stores their ids together with the place where the next listing goes on. Then it
+settles earlier changes, loads the lists, and takes each new message by itself. New mail goes before second tries, also if it comes in
+during the round:
 
 1. Count the try.
 2. Read the email, run the filter and record the decision. In watch-only mode, or if the verdict isn't "filter", it ends here.
-3. Read the labels. If the user has moved or deleted the email meanwhile, leave it.
+3. Read the labels, and once more whether moving is on. If the user has moved or deleted the email meanwhile, leave it.
 4. Record that the move starts, make it, and record that it is done.
 
-Each message is judged to an end once. It is never judged again after that, also if it comes back into the inbox.
+**Only newly delivered mail is judged.** Mail that was there before the first start isn't. Neither is mail that the user put into the
+inbox, for example from spam or the archive. If Gmail's history no longer goes back far enough, what counts is when an email arrived. That
+can't tell a new email from one that the user rescued from spam, so what is found this way is judged and recorded, but never moved. Each message is judged to an end once.
 
-**If the program dies or the outcome of a move is unknown**, the next round reads the labels. An email with the app's label and
-without `INBOX` was moved. Any other one is left where it is. The move isn't repeated, because the user may have put the email back
-themselves. Only if the labels show right after an error that nothing happened does the email get another try. An undo works
-as soon as a move was recorded as started, and a round finishes one that was interrupted.
+**If the program dies or the outcome of a move is unknown**, the labels show it. An email with the app's label and without `INBOX` was
+moved. If they show right after an error that nothing happened, the email gets another try. Otherwise the move isn't repeated, because
+the user may have put the email back themselves.
 
-**Errors:** an email gets 3 tries, one in each round, and then stays in the inbox for good. The first try can fail because of an
-outage. A later one starts only after the mailbox and the model have both just answered, the model with a made-up text. If one of them
-doesn't, the round ends, no try is counted, and the emails wait. New emails come before second tries, so one bad email holds up no other.
-Finding out what became of an interrupted move or undo has no limit, but costs one attempt in each round.
+**A move can take effect late**, after its request failed and the labels still showed `INBOX`. So once the app has tried to move an
+email, it is final as "left" or "undone" only after a later round has read its labels again. If the email was moved after all, that
+is recorded if it should be moved and moving is on. Otherwise it is put back, and the round after that looks once more. A move that
+takes effect even later than this isn't noticed, but the user can still undo it.
 
-**Undo** adds `INBOX` and removes the app's label, only for an email that the app moved, or tried to. It leaves the email where it is if the
-app's label is gone, or if it is in the trash or in spam. A lock keeps an undo and a move from mixing, also between two programs.
+**Errors:** an email gets 3 tries, one in each round, and then stays in the inbox for good. If the mailbox or the model fails, the app checks
+whether it works otherwise: it lists the mail and reads an email it could read before, or asks the model about a made-up text. If
+that fails too, it is an outage. The round ends, says so, and the try doesn't count. The model is asked only once in a round, as an answer
+can take a minute, so a second failure of the model in a round ends it too. A database or a list that can't be used is an outage as well.
+An email could cause an outage itself, each time. So before the first of the second tries, the app checks that everything works, and
+that try counts, unless the database failed. Those that were tried least go first, so each email gets its turn. If no email could ever
+be read, the app can't tell whose problem it is, and waits.
+
+Settling a move or an undo has no limit, but costs one attempt in each round.
+
+**Undo** adds `INBOX` and removes the app's label, only for an email that the app moved, or tried to. The user asked for it, so it does
+this wherever they have moved the email since, unless it is in the trash or in spam. If the email is in the inbox without the app's
+label, there is nothing to do. A lock keeps an undo and a move from mixing, also between two programs. An undo doesn't wait for
+a round to end, and gives up after 5 seconds if a change by another program takes too long. Trying again is safe.
+
+**Known limits:** a folder above the app's own can pass on a macOS access list that lets others read the files. Deleting a lock file by
+hand while the app runs makes its lock useless.
 
 ## Safety
 

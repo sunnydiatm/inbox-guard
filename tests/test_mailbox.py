@@ -23,7 +23,7 @@ def mailbox():
 
 def test_the_interface_has_nothing_else():
     public = {name for name, _ in inspect.getmembers(Mailbox) if name[0] != "_"}
-    assert public == {"inbox_ids", "read", "labels", "move_out_of_inbox", "put_back"}
+    assert public == {"delivered", "read", "labels", "move_out_of_inbox", "put_back"}
 
 
 def test_moving_and_putting_back_leave_other_labels_alone(mailbox):
@@ -35,7 +35,7 @@ def test_moving_and_putting_back_leave_other_labels_alone(mailbox):
 
 
 def test_only_two_labels_can_ever_be_written():
-    assert {INBOX, APP_LABEL} == WRITABLE
+    assert sorted(WRITABLE) == [INBOX, APP_LABEL]
 
 
 @pytest.mark.parametrize("label", [TRASH, SPAM, "trash", "UNREAD", "Work", "", None])
@@ -46,10 +46,19 @@ def test_any_other_label_is_refused(mailbox, label):
     assert mailbox.writes() == []
 
 
-def test_the_fake_lists_only_what_is_new_and_everything_after_a_lost_cursor(mailbox):
-    first = mailbox.inbox_ids(None)
+def test_the_fake_lists_only_deliveries(mailbox):
+    mailbox.arrive_as_spam("old spam")
+    mailbox.now += 1
+    first = mailbox.delivered(None)
+    assert first.ids == []
+    mailbox.now += 1
     mailbox.arrive("m2")
-    assert first.ids == ["m1"]
-    assert mailbox.inbox_ids(first.cursor).ids == ["m2"]
-    mailbox.oldest_cursor = 2
-    assert mailbox.inbox_ids(first.cursor).ids == ["m1", "m2"]
+    mailbox.arrive_as_spam("new spam")
+    mailbox.user_adds("old spam", INBOX)
+    mailbox.user_adds("m1", INBOX)
+    mailbox.user_adds("new spam", INBOX)
+    listing = mailbox.delivered(first.cursor)
+    assert (listing.ids, listing.by_time) == (["m2"], False)
+    mailbox.forget_history()
+    listing = mailbox.delivered(first.cursor)
+    assert (listing.ids, listing.by_time) == (["m2", "new spam"], True)

@@ -8,13 +8,16 @@ they go by name, so a client has to translate the app's own label to its id and 
 must check that this id isn't one of Gmail's own labels, such as TRASH.
 """
 
+import re
 from abc import ABC, abstractmethod
 from typing import NamedTuple, final
 
 INBOX = "INBOX"
 APP_LABEL = "Inbox guard"
 TRASH, SPAM = "TRASH", "SPAM"  # only ever read
-WRITABLE = frozenset({INBOX, APP_LABEL})  # to add or to remove
+WRITABLE = (INBOX, APP_LABEL)  # to add or to remove
+
+_MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class MailboxError(Exception):
@@ -34,18 +37,39 @@ class ForbiddenLabel(Exception):
 
 class Listing(NamedTuple):
     ids: list[str]
-    cursor: str  # where the next listing goes on. Only the mailbox knows its meaning
+    cursor: str  # where the next listing goes on. Only the mailbox knows its form
+    by_time: (
+        bool  # found by when they arrived, as the history didn't go back far enough
+    )
+
+
+def is_message_id(value: object) -> bool:
+    """Whether it is safe in a log and in the address of a request."""
+    return type(value) is str and _MESSAGE_ID.fullmatch(value) is not None
 
 
 class Mailbox(ABC):
     """Every method can raise MailboxError. A client needs a time limit on requests."""
 
-    @abstractmethod
-    def inbox_ids(self, cursor: str | None) -> Listing:
-        """The messages that came into the inbox since the cursor.
+    def __init_subclass__(cls, **options) -> None:
+        """Refuse a client that replaces the methods that guard the labels."""
+        super().__init_subclass__(**options)
+        for name in ("move_out_of_inbox", "put_back", "_change_labels"):
+            if getattr(cls, name) is not getattr(Mailbox, name):
+                raise TypeError(f"a mailbox may not replace {name}")
 
-        Without a cursor, or with one that is too old, it is everything in the inbox. An
-        id may be listed again, but none may be missed.
+    @abstractmethod
+    def delivered(self, cursor: str | None) -> Listing:
+        """The messages delivered to the inbox since the cursor that are still there.
+
+        One that the user put into the inbox isn't listed, for example from spam or the
+        archive, or when a snooze ends. In Gmail's history, "messageAdded" is a
+        delivery. One that also has a "labelAdded" for INBOX was put there.
+
+        Without a cursor there are no ids, only a cursor for now. If the history no
+        longer goes back to the cursor, it is what is in the inbox and arrived since the
+        cursor's time, so a cursor holds a time too. That can include what the user put
+        there, so by_time is then true. An id may be listed again.
         """
 
     @abstractmethod
@@ -66,14 +90,22 @@ class Mailbox(ABC):
 
     @final
     def _change_labels(self, message_id: str, *, add: str, remove: str) -> None:
-        if add not in WRITABLE or remove not in WRITABLE:
-            raise ForbiddenLabel("the app may not write this label")
-        self._write_labels(message_id, add=add, remove=remove)
+        self._write_labels(message_id, add=_own(add), remove=_own(remove))
 
     @abstractmethod
     def _write_labels(self, message_id: str, *, add: str, remove: str) -> None:
         """Make both changes in one request. Only _change_labels may call this.
 
-        Adding a label that is there, or removing one that isn't, does nothing. Raises
-        MessageGone if the message was deleted.
+        Adding a label that is there, or removing one that isn't, does nothing. The user
+        may have deleted the app's label from Gmail altogether. Removing it then does
+        nothing either, and adding it creates it again. Raises MessageGone if the
+        message was deleted.
         """
+
+
+def _own(label: object) -> str:
+    """The app's own constant, never the caller's object, which could pose as it."""
+    for own in WRITABLE:
+        if type(label) is str and label == own:
+            return own
+    raise ForbiddenLabel("the app may not write this label")

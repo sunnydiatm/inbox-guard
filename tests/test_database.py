@@ -42,6 +42,34 @@ def test_only_the_user_can_read_it(tmp_path):
     assert set(files.values()) == {0o600}
 
 
+def test_a_commit_is_on_the_disk_before_the_app_goes_on(db, tmp_path):
+    def pragma(name):
+        return db._db.execute(f"PRAGMA {name}").fetchone()[0]
+
+    modes = [pragma(name) for name in ("journal_mode", "synchronous", "fullfsync")]
+    assert modes == ["truncate", 2, 1]
+
+    class Refuses(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == "PRAGMA journal_mode = TRUNCATE":
+                sql = "PRAGMA journal_mode"
+            return super().execute(sql, *args)
+
+    db._db.close()
+    db._db = sqlite3.connect(tmp_path / "other", factory=Refuses)
+    with pytest.raises(sqlite3.OperationalError):
+        db._survive_power_cuts()
+
+
+def test_only_one_round_at_a_time(db):
+    other = Database()
+    with db.round_lock() as mine, other.round_lock() as also_mine:
+        assert mine and not also_mine
+    with other.round_lock() as mine:
+        assert mine
+    other.close()
+
+
 def test_it_remembers_after_a_restart(db):
     db.add_new(["m1"], "7")
     db.leave("m1", JUNK)
@@ -59,13 +87,15 @@ def test_a_known_message_is_not_reset(db):
     db.leave("m1", JUNK)
     db.add_new(["m1", "m2"], "2")
     assert db.get("m1").state is State.LEFT
+    assert db.last_judged() == "m1"
+    assert db.last_judged(JUNK.reason) is None
     assert [record.id for record in db.unfinished()] == ["m2"]
 
 
 def test_the_cursor_is_saved_only_with_the_messages(db):
     db.add_new(["m1"], "1")
     with pytest.raises(sqlite3.Error):
-        db.add_new(["m2", None], "2")
+        db.add_new(["m2"], object())
     assert db.cursor() == "1"
     assert db.get("m2") is None
 
