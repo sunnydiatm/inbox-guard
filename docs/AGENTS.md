@@ -30,4 +30,7 @@ Defined in `.claude/agents/`. Start Claude Code in this folder so that it loads 
   force pushes. It also stops agents opening credential, database, log and saved email files.
 
 These catch mistakes. They are not a guarantee: they match the text of a command, so an unusual command or a script can get past
-them. GitHub does not enforce the rule either, because branch protection on a private repo needs a paid plan.
+them.
+
+GitHub has a rule for `main` too: changes need a pull request with a code owner's review, and force pushes and deletion are blocked.
+The repo's owner can bypass the review on a pull request. The agents use the owner's GitHub account, so GitHub can't tell them apart.

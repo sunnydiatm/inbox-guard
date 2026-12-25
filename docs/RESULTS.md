@@ -247,6 +247,56 @@ system message, pasted under a question about a failing build.
 
 **Speed:** 1.1 to 1.7 seconds per email on the user's Mac (M4, 16 GB).
 
+## Filter: lists+headers+model
+
+Split: FINAL TEST SET, scored once
+
+Scored: 3,315 good and 1,427 of 20,300 spam
+
+**This is a sample** of the spam, with at most 500 messages from each source. For spam, the bottom row mixes sources in different proportions from the full set, so it doesn't estimate the full-set rate. Read the rate for each source.
+
+Target, at most 1 in 200 good emails filtered: **pass**. Spam caught: 23.97% (sampled, unweighted). Unsure: 99.94% of good and 76.03% (sampled, unweighted) of spam
+
+| Source | Era | Good filtered (95% range) | Spam caught (95% range) | Good unsure | Spam unsure | Good errors | Spam errors |
+|---|---|---|---|---|---|---|---|
+| apache | recent | 0 of 1,291, 0.00% (0.00% to 0.30%) | - | 1,291 | - | 0 | - |
+| nazario | recent | - | 65 of 427, 15.22% (12.13% to 18.94%) | - | 362 | - | 0 |
+| spamassassin-easy | old | 1 of 1,895, 0.05% (0.01% to 0.30%) | - | 1,894 | - | 0 | - |
+| spamassassin-hard | old | 1 of 129, 0.78% (0.14% to 4.26%) | - | 128 | - | 0 | - |
+| spamassassin-spam | old | - | 209 of 500, 41.80% (37.56% to 46.17%) | - | 291 | - | 0 |
+| untroubled | recent | - | 68 of 500, 13.60% (10.87% to 16.88%) | - | 432 | - | 0 |
+| All |  | 2 of 3,315, 0.06% (0.02% to 0.22%) | 342 of 1,427, 23.97% (all sampled, unweighted) | 3,313 | 1,085 | 0 | 0 |
+
+Local model step, good: clear answer 1,488, skipped reply 1,806, too little text to send 21
+
+Local model step, spam: clear answer 1,390, skipped reply 17, too little text to send 18
+
+| Source | Era | Good judged by the model | Good skipped | Spam judged by the model | Spam skipped |
+|---|---|---|---|---|---|
+| apache | recent | 527 | 764 | - | - |
+| nazario | recent | - | - | 403 | 22 |
+| spamassassin-easy | old | 834 | 1,061 | - | - |
+| spamassassin-hard | old | 127 | 2 | - | - |
+| spamassassin-spam | old | - | - | 488 | 12 |
+| untroubled | recent | - | - | 499 | 1 |
+| All |  | 1,488 | 1,827 | 1,390 | 35 |
+
+Run: 2026-12-24, commit 545ce09, no uncommitted changes
+
+### What the final score means
+
+This is the score that counts, because nothing was chosen on these emails. It used the same model, wording, threshold and sample size as
+the tuning scores above. It can't be repeated: `final-score.json` records that the set has been used.
+
+- **It passes the target:** 2 of 3,315 good emails were filtered, about 1 in 1,650. Up to 16 would have passed.
+- **More than half of the good mail was never judged by the model:** 1,806 emails were skipped as replies and 21 had too little text. It
+  judged 1,488 and filtered 2 of them: 0.13%, with a 95% range of 0.04% to 0.49%. That is just inside 1 in 200.
+- **It catches about 1 in 7 recent spam emails:** 15% of `nazario`, which is phishing, and 14% of `untroubled`. It catches 42% of the spam from 2002.
+- **It holds up on new mail.** Every rate is close to the one on the tuning set.
+- **It doesn't show how a present-day inbox would fare.** The set has no recent newsletters, receipts or personal mail. The nearest is hard ham,
+  from 2002, where 1 of 129 was filtered. The trial week in phase 5 is the real test.
+- **It says nothing about spam written to trick the model.** The [hostile emails](#what-the-model-scores-mean) do.
+
 ## Local model: a first try
 
 **These aren't scores of a filter in this repo.** They come from a quick trial on a small sample of the tuning set, 80 emails from each source

@@ -36,12 +36,13 @@ Read `docs/PLAN.md` for the phases and what is open, `docs/ARCHITECTURE.md` for 
 | `uv run ruff check && uv run ruff format --check` | Checks the code |
 | `scripts/merge_to_develop.sh <number>` | Merges a pull request into `develop`, if its tests passed |
 
-## Where things stand (December 23, 2026)
+## Where things stand (December 24, 2026)
 
 The lead updates this section at the end of each phase.
 
-- The user has approved the docs. Phase 1 went into `main` with pull request #2.
-- `develop` exists, created from the updated `main`.
-- The merge script has done its first real merge: pull request #3 into `develop`.
-- Phase 1 is done. Phase 2 is under way and needs no Gmail access. The datasets are chosen and split, and `scripts/score.py` scores a named filter on the tuning set. Next are the lists, then the header signals, then the local model, each scored on the tuning set.
-- `gemma4:e2b` is installed in Ollama on the user's Mac, which has 16 GB of memory. In an earlier project it misread rules it was given, so measure it before relying on it.
+- Phase 1 is in `main`. Phase 2 is finished in `develop`, and goes into `main` with a pull request that only the user approves.
+- The filter has three steps: lists, header signals and a local model. The model is `llama3.2` in Ollama, not `gemma4:e2b`, which did worse.
+- **The final test set has been used.** 2 of 3,315 good emails were filtered, which passes. About 1 in 7 recent spam emails were caught.
+- Changing the model, its wording, the threshold or how email text is read makes these scores out of date, and there is no second final test.
+- Next is phase 3, Gmail. Settle these first: hostile text can sway the model, and a 25 MB email made of tiny headers takes about
+  14 seconds to read (both in `docs/ARCHITECTURE.md` or `docs/RESULTS.md`).
