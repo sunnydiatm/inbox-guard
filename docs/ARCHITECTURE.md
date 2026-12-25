@@ -126,8 +126,20 @@ These are requirements for the phases that build each part, and each needs a tes
 
 ## Large emails
 
-An email of 25 MB made of tiny headers takes the header reader about 14 seconds. The model step reads only the start of the headers, but
-the lists and header signals read them all. Settle this before real mail is connected.
+The lists and header signals read at most 200,000 bytes of headers (`MAX_HEADERS`). The largest header section in the tuning set has
+36,808. A long body doesn't count. Above the limit:
+
+- **Nobody is kept.** The part that wasn't read could hold a second From, so there is no established sender.
+- **The block list still applies** to the headers that were read whole. The one that the limit cuts is left out, because half an
+  address can be somebody else's. A blocked sender whose From comes after the limit is missed.
+- **Header signals have no opinion.** The part that wasn't read could show that the email is a reply.
+
+Then the model step decides as usual. It also reads the first 200,000 bytes of headers, so it misses a sign of a reply after them.
+
+Without the limit, a 25 MB email took these two steps up to about a minute on the user's busy Mac. Tiny headers took 11 seconds, and a huge
+From full of brackets or quotes took longest. Now the slowest email found takes 0.8 seconds. It is a From full of long
+international domains, which are slow to convert to their ASCII form, so each part of a domain is converted once per email. No shape was
+found for which the time grows faster than the size of the headers.
 
 The Gmail client accepts replies of up to 100 MB, which fits the 70 MB that Google documents as the largest received email. A larger one
 gives an error for that message, and it has to stay in the inbox.
