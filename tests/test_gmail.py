@@ -52,7 +52,7 @@ def mailbox(google):
 
 def listed(box):
     """What a listing by time gives, without looking for a new history id."""
-    box._recent_history_id = lambda: ""
+    box._recent_history_id = lambda _end: ""
     return box.inbox_ids("-1000").ids
 
 
@@ -117,10 +117,10 @@ def clock(monkeypatch):
 def test_the_first_start_lists_nothing(mailbox, clock):
     mailbox.answers[LIST] = [ids("a1", "a2")]
     mailbox.answers[LIST + "/a1"] = [full(raw=None)]
-    assert Gmail().inbox_ids(None) == Listing([], f"77-{NOW}")
-    assert mailbox.paths() == ["/token", LIST, LIST + "/a1"]
-    newest = {"maxResults": ["5"], "includeSpamTrash": ["true"]}
-    assert mailbox.queries(LIST) == [newest]
+    assert Gmail().inbox_ids(None) == Listing([], f"77-{NOW}", False)
+    assert mailbox.paths() == ["/token", LIST, LIST + "/a1", LIST]
+    newest = {"maxResults": ["1"], "includeSpamTrash": ["true"]}
+    assert mailbox.queries(LIST) == [newest] * 2
     assert mailbox.queries(LIST + "/a1") == [{"format": ["minimal"]}]
 
 
@@ -129,11 +129,11 @@ def test_new_mail_since_the_cursor(mailbox, clock):
     mailbox.answers[HISTORY] = pages
     listing = Gmail().inbox_ids("800-1000")
     # The first page's history id, as mail can arrive while the second is read.
-    assert listing == Listing(["b1", "b2", "b3"], f"900-{NOW - 3600}")
+    assert listing == Listing(["b1", "b2", "b3"], f"900-{NOW - 3600}", False)
     first, second = mailbox.queries(HISTORY)
     assert first == {
         "startHistoryId": ["800"],
-        "historyTypes": ["messageAdded"],
+        "historyTypes": ["messageAdded", "labelAdded"],
         "labelId": ["INBOX"],
         "maxResults": ["500"],
     }
@@ -142,14 +142,46 @@ def test_new_mail_since_the_cursor(mailbox, clock):
 
 def test_nothing_new(mailbox, clock):
     mailbox.answers[HISTORY] = [(200, {"historyId": "801"})]
-    assert Gmail().inbox_ids(f"800-{NOW - 60}") == Listing([], f"801-{NOW - 60}")
+    assert Gmail().inbox_ids(f"800-{NOW - 60}") == Listing([], f"801-{NOW - 60}", False)
 
 
-def test_mail_that_the_user_moves_into_the_inbox_is_not_new(mailbox):
-    change = {"message": {"id": "c1", "labelIds": ["INBOX"]}, "labelIds": ["INBOX"]}
-    record = {"id": "1", "labelsAdded": [change], "messages": [{"id": "c1"}]}
-    mailbox.answers[HISTORY] = [(200, {"history": [record], "historyId": "801"})]
-    assert Gmail().inbox_ids("800-1000").ids == []
+def history(*records, **more):
+    return 200, {"history": [{"id": "1"} | r for r in records], "historyId": "9"} | more
+
+
+def delivered(name, labels=("INBOX",)):
+    message = {"id": name} | ({} if labels is None else {"labelIds": list(labels)})
+    return {"messagesAdded": [{"message": message}], "messages": [{"id": name}]}
+
+
+def labelled(name, *labels):
+    return {"labelsAdded": [{"message": {"id": name}, "labelIds": list(labels)}]}
+
+
+@pytest.mark.parametrize("labels", [["INBOX"], ["INBOX", "UNREAD"], None])
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("pages", [1, 2])
+def test_mail_that_is_moved_into_the_inbox_is_not_new(mailbox, labels, order, pages):
+    """It went to spam first. The labels in the history can be today's."""
+    both = [delivered("c1", labels), labelled("c1", "INBOX")][::order]
+    other = delivered("b1", labels)
+    mailbox.answers[HISTORY] = [history(*both, other)]
+    if pages == 2:
+        first = history(both[0], nextPageToken="p2")
+        mailbox.answers[HISTORY] = [first, history(both[1], other)]
+    assert Gmail().inbox_ids("800-1000").ids == ["b1"]
+
+
+def test_an_added_label_without_a_name_may_be_the_inbox(mailbox):
+    unnamed = {"labelsAdded": [{"message": {"id": "c1", "labelIds": ["INBOX"]}}]}
+    mailbox.answers[HISTORY] = [history(delivered("c1"), unnamed, delivered("b1"))]
+    assert Gmail().inbox_ids("800-1000").ids == ["b1"]
+
+
+def test_another_label_does_not_matter(mailbox):
+    records = [delivered("b1"), labelled("b1", "STARRED"), labelled("c1", "INBOX")]
+    mailbox.answers[HISTORY] = [history(*records)]
+    assert Gmail().inbox_ids("800-1000").ids == ["b1"]
 
 
 def test_only_added_mail_that_is_in_the_inbox_counts(mailbox):
@@ -162,47 +194,138 @@ def test_only_added_mail_that_is_in_the_inbox_counts(mailbox):
     assert not [path for path in mailbox.paths() if path.startswith(LIST)]
 
 
-def test_without_labels_in_the_history_it_asks_for_them(mailbox):
-    """One message was archived since, and one was deleted."""
-    mailbox.answers[HISTORY] = [added("b1", "archived", "deleted", "b2", labels=None)]
-    for name, labels in (("b1", ["INBOX"]), ("b2", ["INBOX"]), ("archived", [])):
-        answer = full(raw=None, message_id=name, labelIds=labels)
-        mailbox.answers[f"{LIST}/{name}"] = [answer]
+def test_without_labels_in_the_history_the_request_decides(mailbox):
+    mailbox.answers[HISTORY] = [added("b1", "b2", labels=None)]
     assert Gmail().inbox_ids("800-1000").ids == ["b1", "b2"]
+    assert mailbox.paths() == ["/token", HISTORY]
 
 
 def test_an_old_history_id_falls_back_to_the_time(mailbox, clock):
     """The new history id comes first, so that mail can't fall in between."""
     mailbox.answers[HISTORY] = [(404, error("notFound"))]
-    mailbox.answers[LIST] = [ids("a1"), ids("a1", "a2")]
+    mailbox.answers[LIST] = [ids("a1"), ids("a1"), ids("a1", "a2")]
     mailbox.answers[LIST + "/a1"] = [full(raw=None)]
     listing = Gmail().inbox_ids("800-1000")
-    assert listing == Listing(["a1", "a2"], f"77-{NOW - 3600}")
-    assert mailbox.paths() == ["/token", HISTORY, LIST, LIST + "/a1", LIST]
-    assert mailbox.queries(LIST)[1]["q"] == ["after:1000"]
+    assert listing == Listing(["a1", "a2"], f"77-{NOW - 3600}", True)
+    assert mailbox.paths() == ["/token", HISTORY, LIST, LIST + "/a1"] + [LIST] * 2
+    assert mailbox.queries(LIST)[2]["q"] == ["after:1000"]
+
+
+@pytest.mark.parametrize("limit", ["MAX_REPLY_BYTES", "MAX_PAGES"])
+def test_a_history_that_is_too_long_falls_back_too(mailbox, clock, monkeypatch, limit):
+    """It would be too long again every time."""
+    records = [{"id": "1", "messages": [{"id": "SECRET"}]}] * 100
+    long = [history(*records, nextPageToken=f"p{n}") for n in range(3)]
+    mailbox.answers[HISTORY] = long
+    mailbox.answers[LIST] = [ids("a1")]
+    mailbox.answers[LIST + "/a1"] = [full(raw=None)]
+    if limit == "MAX_PAGES":
+        monkeypatch.setattr(gmail, "MAX_PAGES", 2)
+    else:
+        real = gmail.get_gmail
+
+        def small(path, query, token, _max_bytes, seconds):
+            return real(path, query, token, 1000, seconds)
+
+        monkeypatch.setattr(gmail, "get_gmail", small)
+    listing = Gmail().inbox_ids("800-1000")
+    assert listing == Listing(["a1"], f"77-{NOW - 3600}", True)
 
 
 def test_the_time_never_goes_back_to_before_the_first_start(mailbox, clock):
     mailbox.answers[HISTORY] = [(404, error("notFound"))]
-    mailbox.answers[LIST] = [ids()]
-    assert Gmail().inbox_ids(f"800-{NOW - 60}").cursor == f"-{NOW - 60}"
-    assert mailbox.queries(LIST)[1]["q"] == [f"after:{NOW - 60}"]
+    mailbox.answers[LIST] = [ids("a1")]
+    mailbox.answers[LIST + "/a1"] = [full(raw=None)]
+    assert Gmail().inbox_ids(f"800-{NOW - 60}").cursor == f"77-{NOW - 60}"
+    assert mailbox.queries(LIST)[2]["q"] == [f"after:{NOW - 60}"]
 
 
 def test_a_mailbox_without_messages(mailbox, clock):
     mailbox.answers[LIST] = [ids()]
     listing = Gmail().inbox_ids(None)
-    assert listing == Listing([], f"-{NOW}")
+    assert listing == Listing([], "-0", False)
+    # All mail that comes is new, even if the clock here is ahead.
+    assert Gmail().inbox_ids(listing.cursor) == Listing([], "-0", True)
+    assert all("q" not in query for query in mailbox.queries(LIST))
     mailbox.answers[LIST] = [ids("a1")]
     mailbox.answers[LIST + "/a1"] = [full(raw=None)]
-    assert Gmail().inbox_ids(listing.cursor) == Listing(["a1"], f"77-{NOW}")
+    assert Gmail().inbox_ids(listing.cursor) == Listing(
+        ["a1"], f"77-{NOW - 3600}", True
+    )
     assert HISTORY not in mailbox.paths()
 
 
 def test_the_newest_message_was_just_deleted(mailbox, clock):
-    mailbox.answers[LIST] = [ids("a1", "a2")]
+    mailbox.answers[LIST] = [ids("a1"), ids("a2")]
+    assert Gmail().inbox_ids(None) == Listing([], f"-{NOW}", False)
+
+
+def test_mail_that_arrives_during_the_first_start_is_not_skipped(mailbox, clock):
+    """Both history ids could be too new, so the next listing goes by the time."""
+    mailbox.answers[LIST] = [ids("a1"), ids("a2")]
+    mailbox.answers[LIST + "/a1"] = [full(raw=None)]
     mailbox.answers[LIST + "/a2"] = [full(raw=None, message_id="a2")]
-    assert Gmail().inbox_ids(None).cursor == f"77-{NOW}"
+    listing = Gmail().inbox_ids(None)
+    assert listing == Listing([], f"-{NOW}", False)
+    assert Gmail().inbox_ids(listing.cursor) == Listing(["a2"], f"77-{NOW}", True)
+    assert mailbox.queries(LIST)[-1]["q"] == [f"after:{NOW}"]
+
+
+@pytest.mark.parametrize("history_id", ["800", ""])
+def test_a_time_in_the_future_is_not_carried_on(mailbox, clock, history_id):
+    mailbox.answers[HISTORY] = [(200, {"historyId": "801"})]
+    mailbox.answers[LIST] = [ids("a1")]
+    mailbox.answers[LIST + "/a1"] = [full(raw=None)]
+    listing = Gmail().inbox_ids(f"{history_id}-{NOW + 99_999}")
+    assert listing.cursor.endswith(f"-{NOW - 3600}")
+    if not history_id:
+        assert mailbox.queries(LIST)[2]["q"] == [f"after:{NOW - 3600}"]
+
+
+# The time limit of a whole call
+
+
+def test_a_call_ends_in_time_however_many_pages_there_are(mailbox, monkeypatch):
+    monkeypatch.setattr(gmail, "LISTING_SECONDS", 0.3)
+    mailbox.answers[LIST] = [ids("a1", nextPageToken=f"p{n}") for n in range(999)]
+    start = time.monotonic()
+    fails(Problem.UNREACHABLE, listed, Gmail())
+    assert time.monotonic() - start < 3
+
+
+def test_it_does_not_wait_past_the_time_limit(mailbox, monkeypatch):
+    waits = []
+    monkeypatch.setattr(gmail, "WAITS_SECONDS", (1, 500))
+    monkeypatch.setattr(gmail.time, "sleep", waits.append)
+    mailbox.answers[LIST] = [(429, b"")]
+    fails(Problem.BUSY, listed, Gmail())
+    assert waits == [1]
+
+
+def test_each_request_gets_what_is_left_of_the_time(monkeypatch):
+    given = []
+
+    def refuse(*arguments):
+        given.append(arguments[-1])
+        raise GoogleError(Problem.UNREACHABLE)
+
+    box = Gmail()
+    box._token = google_sign_in.AccessToken(ACCESS, time.time() + 999)
+    monkeypatch.setattr(gmail, "get_gmail", refuse)
+    fails(Problem.UNREACHABLE, box.inbox_ids, None)
+    fails(Problem.UNREACHABLE, box.labels, "a1")
+    fails(Problem.UNREACHABLE, box.read, "a1")
+    monkeypatch.setattr(gmail, "LISTING_SECONDS", 20)
+    fails(Problem.UNREACHABLE, box.labels, "a1")
+    assert given == pytest.approx([60, 60, 180, 20], abs=5)
+
+
+def test_renewing_the_access_counts_for_the_time_limit(mailbox, monkeypatch):
+    monkeypatch.setattr(gmail, "LISTING_SECONDS", 0.3)
+    mailbox.drip = True
+    start = time.monotonic()
+    fails(Problem.UNREACHABLE, Gmail().labels, "a1")
+    assert time.monotonic() - start < 3
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,8 @@ import json
 import os
 import socket
 import stat
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -234,6 +236,43 @@ def test_an_odd_token_reply_is_refused(google, browser, changes):
     assert not path("token.json").exists()
 
 
+MORE = f"{Scope.MESSAGES.value} https://www.googleapis.com/auth/gmail.modify"
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem", "revoked"),
+    [
+        # Revoking could end the old sign-in, which still works.
+        ({"scope": Scope.WITH_SETTINGS.value}, Problem.WRONG_SCOPE, False),
+        ({"token_type": "mac"}, Problem.UNREADABLE, False),
+        # A token that may allow a change is worse than signing in again.
+        ({"scope": MORE}, Problem.WRONG_SCOPE, True),
+        ({"scope": None}, Problem.WRONG_SCOPE, True),
+        ({"scope": ""}, Problem.WRONG_SCOPE, True),
+        ({"scope": "  "}, Problem.WRONG_SCOPE, True),
+        ({"scope": [Scope.MESSAGES.value]}, Problem.WRONG_SCOPE, True),
+    ],
+)
+def test_an_unused_token_with_an_older_sign_in(
+    signed_in, browser, changes, problem, revoked
+):
+    before = path("token.json").read_bytes()
+    reply = granted(**({"refresh_token": "new"} | changes))
+    signed_in.answers["/token"] = [(200, reply)]
+    signed_in.answers["/revoke"] = [(200, {})]
+    fails(problem, sign_in)
+    assert signed_in.queries("/revoke") == ([{"token": ["new"]}] if revoked else [])
+    assert path("token.json").read_bytes() == before
+
+
+def test_a_damaged_older_sign_in_has_nothing_to_lose(signed_in, browser):
+    write("token.json", b"SECRET")
+    signed_in.answers["/token"] = [(200, granted(token_type="mac"))]
+    signed_in.answers["/revoke"] = [(200, {})]
+    fails(Problem.UNREADABLE, sign_in)
+    assert signed_in.queries("/revoke") == [{"token": [REFRESH]}]
+
+
 def test_a_failed_sign_in_keeps_the_old_token(signed_in, browser):
     before = path("token.json").read_bytes()
     signed_in.answers["/token"] = [(400, {"error": "invalid_grant"})]
@@ -329,10 +368,34 @@ def test_no_browser(google, browser, monkeypatch):
     fails(Problem.NO_BROWSER, sign_in)
 
 
-def test_a_browser_that_fails(monkeypatch):
-    def fail(url):
-        raise webbrowser.Error(url)
+def test_opening_the_default_browser_on_a_mac(monkeypatch):
+    """The address, which holds the state, isn't an argument that others can see."""
+    seen = []
 
+    def run(arguments, **options):
+        seen.append((arguments, options["input"]))
+        return subprocess.CompletedProcess(arguments, 0)
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("BROWSER", "evil %s")
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(webbrowser, "open", None)
+    assert OPEN_BROWSER("https://example.com/?a=1") is True
+    assert seen == [
+        (["/usr/bin/osascript"], b'open location "https://example.com/?a=1"')
+    ]
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize(
+    "error", [OSError(), webbrowser.Error(), subprocess.TimeoutExpired("SECRET", 1)]
+)
+def test_a_browser_that_fails(monkeypatch, platform, error):
+    def fail(*_, **__):
+        raise error
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(subprocess, "run", fail)
     monkeypatch.setattr(webbrowser, "open", fail)
     assert OPEN_BROWSER("SECRET") is False
 
@@ -446,6 +509,17 @@ def test_a_refreshed_token_with_more_permissions_is_refused(signed_in):
     fails(Problem.WRONG_SCOPE, access_token)
 
 
+def test_a_refresh_without_a_scope_has_the_same_one(signed_in):
+    signed_in.answers["/token"] = [(200, granted(scope=None))]
+    assert access_token().value == ACCESS
+
+
+@pytest.mark.parametrize("scope", [None, "", 7, Scope.WITH_SETTINGS.value])
+def test_a_refresh_with_another_scope_is_refused(signed_in, scope):
+    signed_in.answers["/token"] = [(200, granted() | {"scope": scope})]
+    fails(Problem.WRONG_SCOPE, access_token)
+
+
 @pytest.mark.parametrize(
     ("status", "data", "problem"),
     [
@@ -492,7 +566,6 @@ def test_a_damaged_token_file(signed_in, token):
 )
 def test_sign_out(signed_in, answer):
     signed_in.answers["/revoke"] = [answer]
-    write("token.json.new", b"left from a crash")
     assert sign_out() is True
     [(method, _, _, form, _)] = signed_in.requests
     assert (method, form) == ("POST", {"token": [REFRESH]})
@@ -507,14 +580,59 @@ def test_sign_out_says_if_google_did_not_revoke(signed_in, answer):
     assert not path("token.json").exists()
 
 
-def test_sign_out_deletes_a_damaged_token(signed_in):
-    write("token.json", b"SECRET")
+@pytest.mark.parametrize("name", ["token.json", "token.json.new"])
+def test_sign_out_deletes_a_damaged_token(signed_in, name):
+    """What was in it can't be revoked, so it may still be valid."""
+    signed_in.answers["/revoke"] = [(200, {})]
+    write(name, b'{"refresh_tok')
     fails(Problem.NOT_REVOKED, sign_out)
-    assert not path("token.json").exists()
+    assert os.listdir(google_sign_in.FOLDER) == ["client_secret.json"]
+
+
+@pytest.mark.parametrize("bad", ["token.json", "token.json.new"])
+@pytest.mark.parametrize("kind", ["link", "unreadable", "pipe"])
+def test_sign_out_does_all_it_can_if_a_file_is_bad(signed_in, tmp_path, bad, kind):
+    signed_in.answers["/revoke"] = [(200, {})]
+    good = {"token.json": "token.json.new", "token.json.new": "token.json"}[bad]
+    write(good, {"scope": Scope.MESSAGES.value, "refresh_token": REFRESH})
+    path(bad).unlink(missing_ok=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_bytes(b"SECRET")
+    if kind == "link":
+        path(bad).symlink_to(elsewhere)
+    elif kind == "pipe":
+        os.mkfifo(path(bad))
+    else:
+        write(bad, b"SECRET", mode=0)
+    fails(Problem.NOT_REVOKED, sign_out)
+    assert signed_in.queries("/revoke") == [{"token": [REFRESH]}]
+    assert os.listdir(google_sign_in.FOLDER) == ["client_secret.json"]
+    assert elsewhere.read_bytes() == b"SECRET"
+
+
+def test_sign_out_deletes_nothing_in_a_folder_that_is_a_link(signed_in, tmp_path):
+    google_sign_in.FOLDER.rename(tmp_path / "elsewhere")
+    google_sign_in.FOLDER.symlink_to(tmp_path / "elsewhere")
+    fails(Problem.UNSAFE_FILE, sign_out)
+    assert (tmp_path / "elsewhere" / "token.json").exists()
+
+
+def test_sign_out_without_a_folder():
+    assert sign_out() is False
+
+
+def test_sign_out_revokes_a_token_that_a_crash_left(signed_in):
+    signed_in.answers["/revoke"] = [(200, {})]
+    left = {"scope": Scope.MESSAGES.value, "refresh_token": "left"}
+    write("token.json.new", left)
+    assert sign_out() is True
+    revoked = [form["token"][0] for form in signed_in.queries("/revoke")]
+    assert sorted(revoked) == [REFRESH, "left"]
+    assert os.listdir(google_sign_in.FOLDER) == ["client_secret.json"]
 
 
 def test_sign_out_without_a_network(signed_in, monkeypatch):
-    def fail(_host):
+    def fail(*_):
         raise OSError
 
     monkeypatch.setattr(google_http, "_dial", fail)
@@ -556,7 +674,14 @@ def test_the_script_stops_quietly(monkeypatch, capsys):
 
     monkeypatch.setattr(script, "sign_in", stop)
     assert script.main([]) == 1
-    assert "Stopped." in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "Stopped." in printed
+    assert "may have\nbeen saved" in printed
+    assert "--sign-out" in printed
+
+    monkeypatch.setattr(script, "sign_out", lambda: stop(None))
+    assert script.main(["--sign-out"]) == 1
+    assert "You may still be signed in." in capsys.readouterr().out
 
 
 def test_an_error_holds_only_its_fixed_text():
