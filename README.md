@@ -4,7 +4,7 @@ Filters unwanted email out of a Gmail inbox in the background, with a chat to co
 
 ## Status
 
-Work in progress. The filter has its three steps, and nothing here connects to a mailbox. What works now:
+Work in progress. The filter has its three steps, and nothing here connects to a real mailbox. What works now:
 
 - The decision type: keep, filter or unsure. Only a clear "filter" would move an email out of the inbox.
 - Downloading public email datasets, checking them, and splitting them into a tuning set and a final test set.
@@ -20,6 +20,10 @@ Work in progress. The filter has its three steps, and nothing here connects to a
 - The third step: a local model in Ollama. It filters an email if the model finds junk at least about 4.5 times as likely as wanted. Replies
   are skipped here too. If Ollama is off when a filter is scored, the score isn't valid.
 
+- Moving filtered email out of the inbox, and undoing that, **against a fake mailbox in the tests only**. Decisions, your lists and the
+  undo history are kept in a database on your computer, without email text. Watch-only is the default: it records decisions and
+  moves nothing. There is no command yet to start the guard, or to switch moving on.
+
 **On the final test set, all three steps together filtered 2 of 3,315 good emails**, which passes the target of at most 1 in 200. They caught
 about 1 in 7 recent spam emails, and 42% of the spam from 2002. Read the [limits](docs/RESULTS.md#what-the-final-score-means) before relying on it:
 
@@ -27,7 +31,7 @@ about 1 in 7 recent spam emails, and 42% of the spam from 2002. Read the [limits
 - The test mail has no recent newsletters, receipts or personal mail.
 - Hostile text in an email can talk the model out of filtering, and in a few tries it got a wanted email filtered.
 
-The lists are empty for now, because there is no storage or chat to fill them. The filters that can be scored are
+The lists are empty for now, because there is no chat to fill them. The filters that can be scored are
 `keep-everything` (a baseline), `lists`, `headers`, `lists+headers`, `model` and `lists+headers+model`. The first two filter nothing
 on the public email. The last two need Ollama.
 

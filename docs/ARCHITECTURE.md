@@ -24,9 +24,37 @@ Gmail -> guard -> lists -> header signals -> local model -> decision -> label or
      model, or an email with little text.
      Replies, meaning any email with `In-Reply-To` or `References`, aren't sent to the model. The step can't keep an email either. The
      threshold was chosen on the tuning set.
-- **Mailbox:** the only code that talks to Gmail. It can read, label, archive and undo, and has no function to delete or send.
-- **Database:** a local SQLite file of decisions, lists and undo history, kept outside the repo.
+- **Mailbox:** the only code that talks to Gmail. It can list, read, move out of the inbox and undo that, and has no function to
+  delete or send. So far there is the interface (`mailbox.py`) and a fake for the tests, and no Gmail client.
+- **Database:** a local SQLite file of decisions, lists and undo history, kept outside the repo in
+  `~/Library/Application Support/inbox-guard/`. Only the user can read the folder and its files. A decision holds the message id,
+  verdict, fixed reason and times. Only the lists hold addresses.
 - **Chat:** a web page served only to this computer. The model turns a request into one of a fixed set of commands, and code runs it.
+
+## One round of the guard
+
+`Guard.check_mail()` in `guard.py` does one round. Nothing starts it yet. It lists the new messages and stores their ids together with
+the place where the next listing goes on. Then it takes each unfinished message by itself:
+
+1. Count the try.
+2. Read the email, run the filter and record the decision. In watch-only mode, or if the verdict isn't "filter", it ends here.
+3. Read the labels. If the user has moved or deleted the email meanwhile, leave it.
+4. Record that the move starts, make it, and record that it is done.
+
+Each message is judged to an end once. It is never judged again after that, also if it comes back into the inbox.
+
+**If the program dies or the outcome of a move is unknown**, the next round reads the labels. An email with the app's label and
+without `INBOX` was moved. Any other one is left where it is. The move isn't repeated, because the user may have put the email back
+themselves. Only if the labels show right after an error that nothing happened does the email get another try. An undo works
+as soon as a move was recorded as started, and a round finishes one that was interrupted.
+
+**Errors:** an email gets 3 tries, one in each round, and then stays in the inbox for good. The first try can fail because of an
+outage. A later one starts only after the mailbox and the model have both just answered, the model with a made-up text. If one of them
+doesn't, the round ends, no try is counted, and the emails wait. New emails come before second tries, so one bad email holds up no other.
+Finding out what became of an interrupted move or undo has no limit, but costs one attempt in each round.
+
+**Undo** adds `INBOX` and removes the app's label, only for an email that the app moved, or tried to. It leaves the email where it is if the
+app's label is gone, or if it is in the trash or in spam. A lock keeps an undo and a move from mixing, also between two programs.
 
 ## Safety
 
@@ -39,8 +67,8 @@ These are requirements for the phases that build each part, and each needs a tes
   made the prompt 100 tokens shorter than 20 copies of `(|eot_id|)`, which it reads as plain text.
 - **The model stays local:** the address is fixed in the code, and nothing can change it. The app accepts one named, installed model, in the exact version that
   was measured. Otherwise it doesn't start: it has to call `require_model()` first, which says what is wrong. The same check runs before
-  every email. If the model changes or stops later, emails stay in the inbox. The app then has to show that too, which isn't built yet.
-- **Logs:** they hold the message id and verdict only. Reasons are fixed text, so they can't quote an email.
+  every email. If the model changes or stops later, emails stay in the inbox and wait. `check_mail()` reports the outage, but nothing shows it to the user yet.
+- **Logs:** they hold the message id, the verdict and what became of the email, or a fixed text about an outage. The text of an error is never logged. Reasons are fixed text, so they can't quote an email.
 - **Chat commands** are chosen from the user's own words, with no email text or model reason in the model's context.
   Code, not the model, writes the confirmation, showing the exact address and effect.
 - **Chat page:** email and model text is shown as plain text, and the page loads nothing from the internet.
@@ -49,7 +77,8 @@ These are requirements for the phases that build each part, and each needs a tes
 - **Gmail access:** the documented permission for labelling, `gmail.modify`, also allows sending and moving to trash. Google's
   API description lists narrower ones, such as `gmail.messages.modify`, which phase 3 tries first. Either way, the mailbox
   code refuses any label outside a fixed list, above all `TRASH` and `SPAM`.
-- **Watch-only is the default.** Moving mail has to be switched on.
+- **Watch-only is the default.** Moving mail has to be switched on with one exact value in the database. Anything else, or an error
+  while reading it, means watch-only. It is read again for each email. No command writes it yet.
 
 ## Large emails
 

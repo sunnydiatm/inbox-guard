@@ -1,6 +1,6 @@
 import pytest
 
-from inbox_guard import datasets, local_model
+from inbox_guard import database, datasets, local_model
 from scripts import score_final
 
 REAL_FILES = {file.name for file in datasets.FILES}
@@ -28,3 +28,9 @@ def no_real_final_test_set(monkeypatch):
         return load(split, root, files, *rest)
 
     monkeypatch.setattr(datasets, "_load", load_unless_real)
+
+
+@pytest.fixture(autouse=True)
+def no_real_database(monkeypatch, tmp_path):
+    """Tests never open the app's real database in the home folder."""
+    monkeypatch.setattr(database, "FOLDER", tmp_path / "app")
