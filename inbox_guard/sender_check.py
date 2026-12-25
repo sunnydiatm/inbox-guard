@@ -21,8 +21,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import pairwise
 
-from inbox_guard.gmail import Gmail, MessageGone, _problem
-from inbox_guard.google_http import GoogleError, Problem, get_gmail
+from inbox_guard.gmail import Gmail, MessageGone, _left, _problem
+from inbox_guard.google_http import TIMEOUT_SECONDS, GoogleError, Problem, get_gmail
 from inbox_guard.google_sign_in import access_token
 from inbox_guard.sender import GMAIL, Sender, normalise_address, read_sender
 
@@ -60,6 +60,7 @@ class Header(StrEnum):
 
 class Sign(StrEnum):
     BY_GMAIL = 'the nearest Received above it says "by mx.google.com" (a good sign)'
+    MORE_BY_GMAIL = 'several Received above it say "by mx.google.com" (one is usual)'
     NOT_BY_GMAIL = "the nearest Received above it doesn't say that"
     NO_RECEIVED = "there is no Received above it"
     SENDERS_ABOVE = "a header that senders write is above it, such as From or Subject"
@@ -70,6 +71,8 @@ class Doubt(StrEnum):
     NOT_BY_GMAIL = 'pass, but the nearest Received doesn\'t say "by mx.google.com"'
     NO_RECEIVED = "pass, but no Received above it, as may be so for imported mail"
     SENDERS_ABOVE = "pass, but a header that senders write is above it"
+    ANOTHER_ABOVE = "pass, but a header that we didn't expect is above it"
+    MORE_BY_GMAIL = 'pass, but several Received above it say "by mx.google.com"'
     FETCHED = "pass, on mail fetched from another account"
     FORWARDED = "pass, on mail that was forwarded automatically"
 
@@ -146,6 +149,7 @@ class Spf(StrEnum):
     DISAGREES = "the comment and smtp.mailfrom differ"
     OTHER_COMMENT = "no comment, or one in another form"
     IS_RETURN_PATH = "smtp.mailfrom is the address in Return-Path"
+    QUOTED_RETURN_PATH = "smtp.mailfrom and Return-Path differ only in quote marks"
     SHORTENED = "smtp.mailfrom is only the start of the address in Return-Path"
     NOT_RETURN_PATH = "smtp.mailfrom isn't the address in Return-Path"
     NO_RETURN_PATH = "no address in a Return-Path above it"
@@ -345,9 +349,13 @@ def count_messages(
     return True
 
 
-def ask_gmail(path: str, query: dict, token: str) -> dict:
-    """One small reply. This tries only once, as the user can start the script again."""
-    reply = get_gmail(path, query, token)
+def ask_gmail(path: str, query: dict, token: str, end: float | None = None) -> dict:
+    """One small reply. This tries only once, as the user can start the script again.
+
+    `end` is when the whole run has to be done, as time.monotonic().
+    """
+    seconds = TIMEOUT_SECONDS if end is None else _left(end, TIMEOUT_SECONDS)
+    reply = get_gmail(path, query, token, seconds=seconds)
     if reply.status != 200:
         raise GoogleError(_problem(reply))
     return reply.json()
@@ -361,13 +369,15 @@ def items_in(data: dict, name: str) -> list[dict]:
     return items
 
 
-def recent_ids(token: str, limit: int, test: str | None = None) -> list[str]:
+def recent_ids(
+    token: str, limit: int, test: str | None = None, end: float | None = None
+) -> list[str]:
     """The newest messages first, with spam and trash, as those are real mail too."""
     search = "-in:sent -in:draft"
     if test:
         search += f' subject:"{TEST_MARK if test == "all" else f"{TEST_MARK}-{test}"}"'
     query = {"q": search, "maxResults": limit, "includeSpamTrash": "true"}
-    items = items_in(ask_gmail("messages", query, token), "messages")
+    items = items_in(ask_gmail("messages", query, token, end), "messages")
     ids = [item.get("id") for item in items[:limit]]
     if not all(isinstance(i, str) for i in ids):
         raise GoogleError(Problem.UNREADABLE)
@@ -439,6 +449,8 @@ _DOUBTS = {
     Sign.NOT_BY_GMAIL: Doubt.NOT_BY_GMAIL,
     Sign.NO_RECEIVED: Doubt.NO_RECEIVED,
     Sign.SENDERS_ABOVE: Doubt.SENDERS_ABOVE,
+    Sign.ANOTHER_ABOVE: Doubt.ANOTHER_ABOVE,
+    Sign.MORE_BY_GMAIL: Doubt.MORE_BY_GMAIL,
     Kind.FETCHED: Doubt.FETCHED,
     Kind.FORWARDED: Doubt.FORWARDED,
 }
@@ -511,11 +523,15 @@ def _signs(above: list[tuple[str, list[bytes]]]) -> set[StrEnum]:
     names = {name for name, _ in above}
     received = [_value(lines) for name, lines in above if name == "received"]
     labels: set[StrEnum] = set()
+    by_gmail = [bool(_BY_GMAIL.search(value)) for value in received]
     if not received:
         labels.add(Sign.NO_RECEIVED)
-    else:
-        by_gmail = _BY_GMAIL.search(received[-1])
-        labels.add(Sign.BY_GMAIL if by_gmail else Sign.NOT_BY_GMAIL)
+    elif not by_gmail[-1]:
+        labels.add(Sign.NOT_BY_GMAIL)
+    elif sum(by_gmail) == 1:
+        labels.add(Sign.BY_GMAIL)
+    if sum(by_gmail) > 1:  # then the nearest one may be the sender's
+        labels.add(Sign.MORE_BY_GMAIL)
     if names & _SENDERS:
         labels.add(Sign.SENDERS_ABOVE)
     if names - _SENDERS - _GMAILS:
@@ -750,6 +766,8 @@ def _spf(result: _Result, return_path: str | None) -> set[StrEnum]:
         labels.add(Spf.NO_RETURN_PATH)
     elif envelope == return_path:
         labels.add(Spf.IS_RETURN_PATH)
+    elif envelope.replace('"', "") == return_path.replace('"', ""):
+        labels.add(Spf.QUOTED_RETURN_PATH)
     else:
         kept = envelope.rstrip(".\u2026")
         start = bool(kept) and return_path.startswith(kept)

@@ -14,9 +14,14 @@ for new mail fits what Gmail writes in the mailbox's history.
 import sys
 
 if __name__ == "__main__":
-    # Ctrl+C can come at any time, even while something is imported. A traceback would
-    # show where this folder is, so there is never one.
-    sys.excepthook = lambda *_: print("Stopped.", file=sys.stderr)
+    # Before the other imports, as Ctrl+C can come while something is imported. A
+    # traceback would show where this folder is.
+    def show_failure(kind: type[BaseException], *_: object) -> None:
+        stopped = issubclass(kind, KeyboardInterrupt)
+        text = "Stopped." if stopped else f"Failed unexpectedly: {kind.__name__}"
+        print(text, file=sys.stderr)
+
+    sys.excepthook = show_failure
     sys.unraisablehook = lambda *_: None
 
 import argparse

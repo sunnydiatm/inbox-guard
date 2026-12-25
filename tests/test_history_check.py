@@ -1,13 +1,14 @@
 """Made-up history only. How Gmail really writes it is what the script finds out."""
 
 import re
+import time
 
 import pytest
 from test_sender_check import C as CANARY
 from test_sender_check import mailbox  # noqa: F401
 
-from inbox_guard import history_check
-from inbox_guard.history_check import Answer, History
+from inbox_guard import history_check, sender_check
+from inbox_guard.history_check import Answer, Client, History
 from scripts import check_sender_header as script
 
 ROOT = "/gmail/v1/users/me/"
@@ -37,6 +38,10 @@ def ordinary(count, *more):
     return [r for n in range(count) for r in (added(n), *(m(n) for m in more))]
 
 
+def page(*records, **more):
+    return 200, {"history": list(records), "historyId": "900"} | more
+
+
 @pytest.fixture
 def check(mailbox, capsys):  # noqa: F811
     google = mailbox()
@@ -47,8 +52,7 @@ def check(mailbox, capsys):  # noqa: F811
         for n, start in enumerate(starts):
             data = {"id": f"m{n}", "historyId": start, "snippet": CANARY}
             google.answers[f"{LIST}/m{n}"] = [(200, data)]
-        page = {"history": list(records), "historyId": "900"}
-        google.answers[HISTORY] = answers or [(200, page)]
+        google.answers[HISTORY] = answers or [page(*records)]
         code = script.main(["--history"])
         output = capsys.readouterr().out
         assert CANARY not in output
@@ -63,6 +67,15 @@ def numbers(output, label):
     return [int(number) for number in line.split()[:2]]
 
 
+def client(output):
+    """What the client does with the messages, without the zeros."""
+    found = {}
+    for label in Client:
+        [line] = [x for x in output.splitlines() if x.endswith(f"  {label}")]
+        found[label] = int(line.split()[0])
+    return {label: number for label, number in found.items() if number}
+
+
 def answer(output):
     [found] = [a for a in Answer if a in output]
     assert output.endswith(f"\n{found}\n\n{script.SHARING}\n")
@@ -73,8 +86,9 @@ def test_ordinary_mail_without_entries_fits(check):
     code, output = check(*ordinary(12))
     assert code == 0
     assert answer(output) is Answer.FITS
-    for label in (History.ADDED, History.IN_INBOX, History.JUDGED, History.RECORDS):
+    for label in (History.ADDED, History.IN_INBOX, History.RECORDS):
         assert numbers(output, label) == [12, 12]
+    assert client(output) == {Client.LISTED: 12}
 
 
 @pytest.mark.parametrize("label", [History.SAME, History.LATER])
@@ -115,7 +129,7 @@ def test_rescued_mail_is_told_apart(check):
     output = check(*ordinary(12), *rescued)[1]
     assert numbers(output, History.LATER) == [3, 3]
     assert numbers(output, History.EXPLAINED) == [3, 3]
-    assert numbers(output, History.JUDGED) == [12, 12]
+    assert client(output) == {Client.LISTED: 12, Client.EXCUSED: 3}
     assert answer(output) is Answer.FITS
 
 
@@ -167,17 +181,135 @@ def test_too_little_mail(check, records):
     assert answer(check(*records)[1]) is Answer.UNCLEAR
 
 
-def test_much_mail_without_the_inbox_gives_no_answer(check):
-    others = [added(f"x{n}", ["UNREAD"]) for n in range(13)]
-    assert answer(check(*ordinary(12), *others)[1]) is Answer.UNCLEAR
+# In the tests with two pages, the client gets the first and the second is everything.
 
 
-def test_it_asks_once_for_everything_and_once_as_the_client_does(check):
+@pytest.mark.parametrize("labels", [["INBOX"], ["UNREAD"]])
+@pytest.mark.parametrize(
+    ("count", "expected"), [(8, Answer.UNCLEAR), (40, Answer.DROPS)]
+)
+def test_mail_that_the_client_only_sees_being_moved(check, labels, count, expected):
+    names = [f"x{n}" for n in range(count)]
+    late = [r for x in names for r in (added(x, labels), put(x, "INBOX"))]
+    moves = [put(x, "INBOX") for x in names]
+    usual = ordinary(12)
+    output = check(answers=[page(*usual, *moves), page(*usual, *late)])[1]
+    assert client(output) == {Client.LISTED: 12, Client.MISSED: count}
+    assert answer(output) is expected
+
+
+def test_mail_that_gmail_leaves_out_for_the_client_is_missed(check):
+    output = check(answers=[page(*ordinary(12)), page(*ordinary(100))])[1]
+    assert client(output) == {Client.LISTED: 12, Client.MISSED: 88}
+    assert answer(output) is Answer.DROPS
+    output = check(answers=[page(*ordinary(12)), page(*ordinary(13))])[1]
+    assert answer(output) is Answer.UNCLEAR
+
+
+def test_mail_that_the_client_gets_without_the_inbox_label_is_not_ignored(check):
+    without = [added(f"x{n}", ["UNREAD"]) for n in range(12)]
+    output = check(*ordinary(12), *without)[1]
+    assert client(output) == {Client.LISTED: 12, Client.MAYBE: 12}
+    assert answer(output) is Answer.UNCLEAR
+    # If the whole history has the label, it is clear.
+    within = [added(f"x{n}") for n in range(12)]
+    usual = ordinary(12)
+    output = check(answers=[page(*usual, *without), page(*usual, *within)])[1]
+    assert client(output) == {Client.LISTED: 12, Client.MISSED: 12}
+    assert answer(output) is Answer.DROPS
+
+
+def test_mail_without_labels_that_the_client_does_not_get(check):
+    full = page(*ordinary(12), added("x", None))
+    output = check(answers=[page(*ordinary(12)), full])[1]
+    assert client(output) == {Client.LISTED: 12, Client.MAYBE: 1}
+    assert answer(output) is Answer.UNCLEAR
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        removed("x", "INBOX"),
+        put("x", "TRASH"),
+        put("x", "SPAM"),
+        {"messagesDeleted": [{"message": message("x")}]},
+    ],
+)
+def test_a_known_reason_is_no_alarm(check, reason):
+    full = page(*ordinary(12), added("x"), reason)
+    output = check(answers=[page(*ordinary(12)), full])[1]
+    assert client(output) == {Client.LISTED: 12, Client.EXCUSED: 1}
+    assert answer(output) is Answer.FITS
+
+
+def test_mail_that_arrives_between_the_readings_is_no_alarm(check):
+    new = [added(f"x{n}") | {"id": "901"} for n in range(30)]
+    old = added("y") | {"id": "900"}
+    usual = ordinary(12)
+    output = check(answers=[page(*usual), page(*usual, *new)])[1]
+    assert client(output) == {Client.LISTED: 12, Client.LATE: 30}
+    assert answer(output) is Answer.FITS
+    output = check(answers=[page(*usual), page(*usual, old)])[1]
+    assert client(output) == {Client.LISTED: 12, Client.MISSED: 1}
+
+
+@pytest.mark.parametrize("label", ["SPAM", "TRASH"])
+def test_an_entry_in_the_record_of_the_delivery_is_never_explained(check, label):
+    names = [f"x{n}" for n in range(3)]
+    own = [added(x) | put(x, "INBOX") for x in names]
+    later = [removed(x, label) for x in names]
+    output = check(*ordinary(12), *own, *later)[1]
+    assert numbers(output, History.UNEXPLAINED) == [3, 3]
+    assert answer(output) is Answer.DROPS
+
+
+def test_a_later_rescue_does_not_explain_an_older_entry(check):
+    records = [
+        *(added("x"), put("x", "INBOX")),
+        put("x", "SPAM") | removed("x", "INBOX"),
+        removed("x", "SPAM") | put("x", "INBOX"),
+    ]
+    output = check(*ordinary(12), *records)[1]
+    assert client(output) == {Client.LISTED: 12, Client.MISSED: 1}
+
+
+def test_there_is_one_time_limit_for_the_whole_run(check, monkeypatch):
+    monkeypatch.setattr(history_check, "MAX_SECONDS", 0.5)
+    check.google.drip = True  # each reply goes on for ever
+    started = time.monotonic()
+    code, output = check()
+    assert code == 1
+    assert output.endswith("\nFailed: Google can't be reached, or took too long\n")
+    assert time.monotonic() - started < 5
+
+
+def test_slow_answers_that_the_history_is_too_old_share_that_limit(check, monkeypatch):
+    limits = []
+
+    def slow(path, query, token, *rest, seconds):
+        limits.append(seconds)
+        return real(path, query, token, *rest, seconds=seconds)
+
+    real = sender_check.get_gmail
+    monkeypatch.setattr(sender_check, "get_gmail", slow)
+    monkeypatch.setattr(history_check, "MAX_SECONDS", 30)
+    check(answers=[page(), (404, {})])
+    assert len(limits) == 5  # the list, three messages and the whole history
+    assert limits == sorted(limits, reverse=True)
+    assert limits[0] <= 30
+
+
+def test_it_asks_as_the_client_does_and_then_for_everything(check):
     check(*ordinary(1))
-    everything, asked = check.google.queries(HISTORY)
+    asked, everything = check.google.queries(HISTORY)
     assert everything == {
         "startHistoryId": ["50"],
-        "historyTypes": ["messageAdded", "labelAdded", "labelRemoved"],
+        "historyTypes": [
+            "messageAdded",
+            "labelAdded",
+            "labelRemoved",
+            "messageDeleted",
+        ],
         "maxResults": ["500"],
     }
     assert asked == {
@@ -188,17 +320,16 @@ def test_it_asks_once_for_everything_and_once_as_the_client_does(check):
     }
 
 
-def test_the_answer_goes_by_what_the_client_sees(check):
-    full = {"history": ordinary(12, lambda n: put(n, "INBOX"))}
-    answers = [(200, full), (200, {"history": ordinary(12)})]
-    output = check(answers=answers)[1]
+def test_entries_that_the_client_does_not_get_do_no_harm(check):
+    full = page(*ordinary(12, lambda n: put(n, "INBOX")))
+    output = check(answers=[page(*ordinary(12)), full])[1]
     assert numbers(output, History.UNEXPLAINED) == [12, 0]
+    assert client(output) == {Client.LISTED: 12}
     assert answer(output) is Answer.FITS
 
 
 def test_a_history_that_is_too_old(check):
-    page = (200, {"history": ordinary(12)})
-    output = check(answers=[(404, {}), page])[1]
+    output = check(answers=[(404, {}), page(*ordinary(12))])[1]
     assert numbers(output, History.TOO_OLD) == [1, 1]
     assert answer(output) is Answer.FITS
     starts = [q["startHistoryId"] for q in check.google.queries(HISTORY)]
@@ -209,18 +340,15 @@ def test_a_history_that_is_too_old(check):
 
 
 def test_pages_and_their_limit(check, monkeypatch):
-    def page(n, **more):
-        return 200, {"history": [added(n)]} | more
-
     monkeypatch.setattr(history_check, "MAX_PAGES", 2)
-    first, last = page(1, nextPageToken="p1"), page(2)
-    output = check(answers=[first, last, first, page(2, nextPageToken="p2")])[1]
+    first, last = page(added(1), nextPageToken="p1"), page(added(2))
+    more = page(added(2), nextPageToken="p2")
+    output = check(answers=[first, more, first, last])[1]
     assert numbers(output, History.ADDED) == [2, 2]
     assert numbers(output, History.CUT_OFF) == [0, 1]
     assert check.google.queries(HISTORY)[1]["pageToken"] == ["p1"]
-    many = (200, {"history": ordinary(12)})
-    cut = (200, {"history": ordinary(12), "nextPageToken": "p1"})
-    more = (200, {"nextPageToken": "p2"})
+    many, cut = page(*ordinary(12)), page(*ordinary(12), nextPageToken="p1")
+    assert answer(check(answers=[many, cut, more])[1]) is Answer.UNCLEAR
     assert answer(check(answers=[cut, more, many])[1]) is Answer.UNCLEAR
 
 
@@ -230,8 +358,9 @@ def test_an_empty_mailbox(check):
 
 
 @pytest.mark.parametrize(
-    "page",
+    "odd",
     [
+        {"history": [{"id": CANARY}]},
         {"history": CANARY},
         {"history": [CANARY]},
         {"history": [{"messagesAdded": [{}]}]},
@@ -242,8 +371,12 @@ def test_an_empty_mailbox(check):
         {"nextPageToken": 1},
     ],
 )
-def test_an_odd_reply_is_refused_without_showing_it(check, page):
-    code, output = check(answers=[(200, page)])
+def test_an_odd_reply_is_refused_without_showing_it(check, odd):
+    # Once for the client, and once for the whole history.
+    code, output = check(answers=[page(**odd)])
+    assert code == 1
+    assert output.endswith("\nFailed: Google's reply can't be read\n")
+    code, output = check(answers=[page(), page(**odd)])
     assert code == 1
     assert output.endswith("\nFailed: Google's reply can't be read\n")
 
@@ -255,7 +388,7 @@ def test_an_odd_history_id_is_refused(check, start):
 
 def test_only_the_numbers_and_the_answer_depend_on_the_mailbox(check):
     def shape(output):
-        fixed = re.sub(r"(?m)^ *\d+ +\d+  ", "", output)
+        fixed = re.sub(r"(?m)^ *\d+( +\d+)?  ", "", output)
         return fixed.replace(answer(output), "")
 
     odd = [added(CANARY, [CANARY]), put(CANARY, CANARY), {CANARY: CANARY}]

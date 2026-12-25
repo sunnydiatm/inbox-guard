@@ -144,6 +144,11 @@ USUAL_RESULTS = results(*USUAL)
             {Sign.NOT_BY_GMAIL},
             {Doubt.NOT_BY_GMAIL},
         ),
+        (
+            "Received: by mx.google.com\r\nReceived: from b by mx.google.com",
+            {Sign.MORE_BY_GMAIL},
+            {Doubt.MORE_BY_GMAIL},
+        ),
         ("Return-Path: <a>", {Sign.NO_RECEIVED}, {Doubt.NO_RECEIVED}),
         (
             "Subject: a\r\nReceived: by mx.google.com",
@@ -153,12 +158,12 @@ USUAL_RESULTS = results(*USUAL)
         (
             "Received: by mx.google.com\r\nX-A: a",
             {Sign.BY_GMAIL, Sign.ANOTHER_ABOVE},
-            set(),
+            {Doubt.ANOTHER_ABOVE},
         ),
         (
             "X-Gmail-Fetch-Info: a\r\nReceived: by mx.google.com",
             {Sign.BY_GMAIL, Sign.ANOTHER_ABOVE},
-            {Doubt.FETCHED},
+            {Doubt.FETCHED, Doubt.ANOTHER_ABOVE},
         ),
     ],
 )
@@ -401,6 +406,7 @@ B = "b@example.com"
             {Spf.AGREES, Values.QUOTED_MAILFROM, Values.QUOTED_COMMENT},
         ),
         (spf("pass", "domain of b@a designates 1", '"b"@a'), {Spf.QUOTES_DIFFER}),
+        ('spf=pass smtp.mailfrom="b"@example.com', {Spf.QUOTED_RETURN_PATH}),
         ("spf=pass smtp.mailfrom=...", {Spf.NOT_RETURN_PATH, Values.DOTS}),
         ("spf=pass smtp.mailfrom=b@exam\u2026", {Spf.SHORTENED, Values.DOTS}),
     ],
@@ -795,7 +801,7 @@ def test_as_a_program_it_shows_no_traceback(tmp_path):
     assert not list(tmp_path.rglob("*.json"))
 
 
-# Runs the script as a program, and stops it at a chosen point.
+# Runs the script as a program, and makes one of its imports fail.
 INTERRUPTED = """
 import builtins, runpy, sys
 real = builtins.__import__
@@ -807,7 +813,7 @@ class Loud:
 def stop(name, *rest):
     if name == {name!r}:
         Loud()
-        raise KeyboardInterrupt("CANARY")
+        raise {error}("CANARY")
     return real(name, *rest)
 
 builtins.__import__ = stop
@@ -816,16 +822,23 @@ runpy.run_path({file!r}, run_name="__main__")
 
 
 @pytest.mark.parametrize("name", ["argparse", "inbox_guard.gmail"])
-def test_ctrl_c_during_the_imports_shows_no_traceback(tmp_path, name):
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        ("KeyboardInterrupt", "Stopped.\n"),
+        ("ImportError", "Failed unexpectedly: ImportError\n"),
+    ],
+)
+def test_a_failed_import_shows_no_traceback(tmp_path, name, error, shown):
     file = str(ROOT / "scripts/check_sender_header.py")
     done = subprocess.run(
-        [sys.executable, "-c", INTERRUPTED.format(name=name, file=file)],
+        [sys.executable, "-c", INTERRUPTED.format(name=name, error=error, file=file)],
         env=os.environ | {"HOME": str(tmp_path)},
         capture_output=True,
         text=True,
     )
     assert done.returncode != 0
-    assert (done.stdout, done.stderr) == ("", "Stopped.\n")
+    assert (done.stdout, done.stderr) == ("", shown)
 
 
 def test_only_reading_requests_go_to_gmail(mailbox, capsys):
