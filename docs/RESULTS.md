@@ -292,7 +292,8 @@ the tuning scores above. It can't be repeated: `final-score.json` records that t
 - **More than half of the good mail was never judged by the model:** 1,806 emails were skipped as replies and 21 had too little text. It
   judged 1,488 and filtered 2 of them: 0.13%, with a 95% range of 0.04% to 0.49%. That is just inside 1 in 200.
 - **It catches about 1 in 7 recent spam emails:** 15% of `nazario`, which is phishing, and 14% of `untroubled`. It catches 42% of the spam from 2002.
-- **It holds up on new mail.** Every rate is close to the one on the tuning set.
+- **It holds up on unseen mail from the same sources.** Every rate is near the one on the tuning set. Near-copies of some spam may be on both
+  sides of the split ([Datasets](DATASETS.md)), so the spam caught may look slightly too good.
 - **It doesn't show how a present-day inbox would fare.** The set has no recent newsletters, receipts or personal mail. The nearest is hard ham,
   from 2002, where 1 of 129 was filtered. The trial week in phase 5 is the real test.
 - **It says nothing about spam written to trick the model.** The [hostile emails](#what-the-model-scores-mean) do.

@@ -44,5 +44,5 @@ The lead updates this section at the end of each phase.
 - The filter has three steps: lists, header signals and a local model. The model is `llama3.2` in Ollama, not `gemma4:e2b`, which did worse.
 - **The final test set has been used.** 2 of 3,315 good emails were filtered, which passes. About 1 in 7 recent spam emails were caught.
 - Changing the model, its wording, the threshold or how email text is read makes these scores out of date, and there is no second final test.
-- Next is phase 3, Gmail. Settle these first: hostile text can sway the model, and a 25 MB email made of tiny headers takes about
-  14 seconds to read (both in `docs/ARCHITECTURE.md` or `docs/RESULTS.md`).
+- Next is phase 3, Gmail. Two known weaknesses matter there: hostile text can sway the model (`docs/RESULTS.md`), and a 25 MB email
+  made of tiny headers takes about 14 seconds to read (`docs/ARCHITECTURE.md`).
