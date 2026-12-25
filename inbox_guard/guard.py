@@ -35,6 +35,7 @@ from inbox_guard.mailbox import (
 log = logging.getLogger(__name__)
 
 MAX_TRIES = 3  # for one email. A try that an outage spoiled doesn't count
+MODEL_CHECKS = 5  # in one round, as each can take a while
 GAVE_UP = Decision(Verdict.UNSURE, "it could not be checked")
 GONE = Decision(Verdict.UNSURE, "it was deleted before it was checked")
 
@@ -53,6 +54,7 @@ class Outage(StrEnum):
     MAILBOX = "the mailbox can't be reached"
     MODEL = "the local model can't be used"
     DATABASE = "the database can't be used"
+    BUSY = "another program takes too long to change an email"
 
 
 class Undo(StrEnum):
@@ -83,7 +85,8 @@ class Guard:
         self._database = database
         self._filter = filter_email or self._all_steps
         self._model_works = model_works
-        self._model_checked = False  # in this round
+        self._model_checks = 0  # in this round
+        self._spoiled: list[str] = []  # emails with a try that has to be taken back
         self._lists = Lists()  # each round loads them
 
     def _all_steps(self, raw: bytes) -> Decision:
@@ -110,10 +113,15 @@ class Guard:
         return seen
 
     def _round(self, seen: Counter[str]) -> Outage | None:
+        self._take_back_tries()  # if the database was locked in the last round
         if outage := self._list_new(seen):
             return outage
+        second_tries = []
         for record in self._database.unfinished():
-            if record.state is not State.WAITING:
+            if record.state is State.WAITING:
+                if record.attempts:
+                    second_tries.append(record)
+            else:
                 settled = False
                 with suppress(Exception):  # a later round tries again
                     self._settle(record.id)
@@ -123,31 +131,19 @@ class Guard:
                 self._report(record.id, seen)
         # Loaded once, so that a broken list is an outage and not each email's fault.
         self._lists = self._database.lists()
-        self._model_checked = False
-        checked = False  # whether everything works, before the first second try
-        done: set[str] = set()
-        while record := self._next(done):
-            if record.attempts:
+        self._model_checks = 0
+        while (record := self._database.next_new()) or (
+            second_tries and self._model_checks < MODEL_CHECKS
+        ):
+            if not record:
                 # New mail may have come in, and it goes before second tries.
                 if outage := self._list_new(seen):
                     return outage
-                record = self._next(done) or record
-            first = record.attempts and not checked
-            if first:
-                if outage := self._outage():
-                    return outage
-                checked = True
-            done.add(record.id)
-            outage = self._try(record, all_worked=bool(first))
+                record = self._database.next_new() or second_tries.pop(0)
+            outage = self._try(record)
             self._report(record.id, seen)
             if outage:
                 return outage
-        return None
-
-    def _next(self, done: set[str]) -> Record | None:
-        for record in self._database.unfinished():
-            if record.state is State.WAITING and record.id not in done:
-                return record
         return None
 
     def _list_new(self, seen: Counter[str]) -> Outage | None:
@@ -172,18 +168,16 @@ class Guard:
 
     # Judging
 
-    def _try(self, record: Record, all_worked: bool) -> Outage | None:
+    def _try(self, record: Record) -> Outage | None:
         """Judge one email. An error leaves it for another try, or for good.
 
-        An outage that an error reveals ends the round, and the try doesn't count. But
-        an email could cause the outage itself, each time. So the try does count if
-        everything had just worked.
+        After an error, the app finds out if it is an outage. An outage ends the round,
+        and the try doesn't count.
         """
         if record.tries >= MAX_TRIES:  # the program died during the last one
             self._database.leave(record.id, GAVE_UP)
             return None
-        if not self._database.start_try(record.id):
-            return None  # the user has just undone it
+        self._database.start_try(record.id)
         # The error is handled after the "except" blocks. Within one, Python would show
         # it along with any later error, and it can quote the email.
         failed = None
@@ -193,61 +187,51 @@ class Guard:
             failed = MailboxError
         except local_model.ModelError:
             failed = local_model.ModelError
-        except (sqlite3.OperationalError, LockTimeout):  # it is locked, or read-only
+        except sqlite3.OperationalError:  # it is locked, or read-only
+            failed = sqlite3.OperationalError
+        except LockTimeout:
             failed = LockTimeout
         except Exception:
             failed = Exception
         if not failed:
             return None
-        outage = None
+        outage, counts = None, True
         if failed is MailboxError:
-            # Without another email to read, nothing shows whose problem it is.
-            known = self._known_email()
-            outage = self._mailbox_outage(known) if known else Outage.MAILBOX
-            all_worked = all_worked and known is not None
+            outage = None if self._reading_works() else Outage.MAILBOX
         elif failed is local_model.ModelError:
-            outage = self._model_outage()
+            if self._model_checks < MODEL_CHECKS:
+                self._model_checks += 1
+                outage = None if self._model_works() else Outage.MODEL
+            else:
+                counts = False  # nothing shows whose problem it is
         elif failed is LockTimeout:
-            outage, all_worked = Outage.DATABASE, False
-        if outage and not all_worked:
-            self._database.forget_try(record.id)
+            outage = Outage.BUSY
+        elif failed is sqlite3.OperationalError:
+            outage = Outage.DATABASE
+        if outage or not counts:
+            self._spoiled.append(record.id)
+            self._take_back_tries()
         elif record.tries + 1 >= MAX_TRIES:
             self._database.leave(record.id, GAVE_UP)
         return outage
 
-    def _model_outage(self) -> Outage | None:
-        """Asks the model at most once in a round, as each question can take a minute.
+    def _take_back_tries(self) -> None:
+        while self._spoiled:
+            self._database.forget_try(self._spoiled[-1])
+            self._spoiled.pop()
 
-        After that, an error can't be told from an outage, so it is taken for one.
+    def _reading_works(self) -> bool:
+        """Whether an email that could be read before can be read now.
+
+        If there is none, nothing shows whose problem it is, so this is False.
         """
-        if self._model_checked:
-            return Outage.MODEL
-        self._model_checked = True
-        return None if self._model_works() else Outage.MODEL
-
-    def _known_email(self) -> str | None:
-        """An email that could be read before, to find out if reading works now."""
-        return self._database.last_judged(GAVE_UP.reason, GONE.reason)
-
-    def _outage(self) -> Outage | None:
-        if outage := self._mailbox_outage(self._known_email()):
-            return outage
-        # If the model was asked before in this round, it worked.
-        return None if self._model_checked else self._model_outage()
-
-    def _mailbox_outage(self, known: str | None) -> Outage | None:
-        cursor = self._database.cursor()
-        try:
-            # The ids come again in the next round, as the cursor isn't saved.
-            self._mailbox.delivered(cursor)
-            if known:
-                self._mailbox.read(known)
-                self._mailbox.labels(known)
-        except MessageGone:  # an answer too
-            return None
-        except Exception:
-            return Outage.MAILBOX
-        return None
+        for known in self._database.last_judged(GAVE_UP.reason, GONE.reason):
+            with suppress(Exception):
+                with suppress(MessageGone):  # an answer too
+                    self._mailbox.read(known)
+                    self._mailbox.labels(known)
+                return True
+        return False
 
     def _judge(self, record: Record) -> None:
         raw = None
@@ -268,19 +252,11 @@ class Guard:
             # Judging takes a while, so the user may have moved it meanwhile.
             labels = self._labels(message_id)
             # The switch too, so it is read again as late as possible.
-            if not self._database.moving_is_on():
-                self._database.leave(message_id, decision)
-                return
-            tried = self._database.get(message_id).move_started_at
-            if tried and _is_moved(labels):  # an earlier try took effect late
-                if self._database.start_move(message_id, decision):
-                    self._database.set_state(message_id, State.MOVED)
-                return
-            if not _is_untouched(labels):
+            if not (_is_untouched(labels) and self._database.moving_is_on()):
                 self._database.leave(message_id, decision)
                 return
             if not self._database.start_move(message_id, decision):
-                return  # the user has just undone it
+                return  # it isn't waiting any more, and so nothing was recorded
             moved = False
             with suppress(Exception):
                 self._mailbox.move_out_of_inbox(message_id)
@@ -288,7 +264,7 @@ class Guard:
             if moved:
                 self._database.set_state(message_id, State.MOVED)
             else:
-                self._settle_move(message_id, just_now=True)
+                self._settle_move(message_id)
 
     def _labels(self, message_id: str) -> frozenset[str]:
         """None at all if the message was deleted."""
@@ -303,7 +279,7 @@ class Guard:
         with self._database.change_lock():
             state = self._database.get(message_id).state  # it may have changed
             if state is State.MOVING:
-                self._settle_move(message_id, just_now=False)
+                self._settle_move(message_id)
             elif state is State.UNDOING:
                 self._put_back(message_id)
             elif state is State.LEAVING:
@@ -311,35 +287,21 @@ class Guard:
             elif state is State.RESTORED:
                 self._look_again(message_id, State.UNDONE)
 
-    def _settle_move(self, message_id: str, *, just_now: bool) -> None:
-        """Find out whether a move took effect. It is never repeated from here.
+    def _settle_move(self, message_id: str) -> None:
+        """Find out whether a move took effect. It is never repeated.
 
-        If it failed just now, the email gets another try. If that was a while ago, the
-        user may have put the email back themselves, so it stays in the inbox.
+        It could take effect late, and the user could put the email back. That looks the
+        same as an email that was never moved.
         """
-        labels = self._labels(message_id)
-        state = State.LEAVING
-        if _is_moved(labels):
-            state = State.MOVED
-        elif (
-            just_now
-            and _is_untouched(labels)
-            and self._database.get(message_id).tries < MAX_TRIES
-        ):
-            state = State.WAITING
-        self._database.set_state(message_id, state)
+        moved = _is_moved(self._labels(message_id))
+        self._database.set_state(message_id, State.MOVED if moved else State.LEAVING)
 
     def _look_again(self, message_id: str, final: State) -> None:
         """If a move took effect late, record it or put the email back."""
         try:
             labels = self._mailbox.labels(message_id)
             if _is_moved(labels) and not labels & {TRASH, SPAM}:
-                verdict = self._database.get(message_id).verdict
-                if (
-                    final is State.LEFT
-                    and verdict == Verdict.FILTER
-                    and self._database.moving_is_on()
-                ):
+                if final is State.LEFT and self._database.moving_is_on():
                     self._database.set_state(message_id, State.MOVED)
                 else:
                     self._mailbox.put_back(message_id)

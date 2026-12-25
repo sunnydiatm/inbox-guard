@@ -32,7 +32,11 @@ LOCKED_SECONDS = 5  # how long to wait for another program that holds a lock
 MOVING = "moving mail"  # the name of the setting
 MOVING_ON = "switched on by the user"  # the only value that ends watch-only
 
-_TABLES = """
+# Raise it with every change to the tables. The app refuses a file with another one.
+VERSION = 1
+
+_TABLES = f"""
+BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS messages (
     number INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -54,6 +58,8 @@ CREATE TABLE IF NOT EXISTS addresses (
     PRIMARY KEY (list, address)
 );
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);
+PRAGMA user_version = {VERSION};
+COMMIT;
 """
 
 
@@ -78,11 +84,15 @@ class Record:
     verdict: str | None
     reason: str | None
     decided_at: str | None
-    move_started_at: str | None  # set before the first try, and never cleared
+    move_started_at: str | None  # set before the move, and never cleared
     undo_started_at: str | None
 
 
 _RECORD = f"SELECT {', '.join(Record.__dataclass_fields__)} FROM messages"
+
+
+class WrongVersion(sqlite3.DatabaseError):
+    """The file was made by an older or a newer version of the app."""
 
 
 class LockTimeout(Exception):
@@ -106,11 +116,24 @@ class Database:
             with suppress(FileNotFoundError):  # a side file can vanish at any time
                 path.chmod(0o600)
         self._db = sqlite3.connect(self._folder / FILE, timeout=LOCKED_SECONDS)
+        is_new = self._check_version()
         self._survive_power_cuts()
-        self._db.executescript(_TABLES)
+        if is_new:
+            self._db.executescript(_TABLES)
 
     def close(self) -> None:
         self._db.close()
+
+    def _check_version(self) -> bool:
+        """Whether the file is still empty. This writes nothing."""
+        self._db.execute("BEGIN")  # as another program may just be filling it
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        tables = self._db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+        self._db.rollback()
+        is_new = version == tables == 0
+        if version != VERSION and not is_new:
+            raise WrongVersion("the database is from another version of the app")
+        return is_new
 
     def _survive_power_cuts(self) -> None:
         """Make sure that a commit is on the disk before the app acts on it.
@@ -184,15 +207,22 @@ class Database:
         )
         return [_record(row) for row in rows]
 
-    def last_judged(self, *not_judged: str) -> str | None:
-        """The newest message that could be read. The reasons given say it wasn't."""
-        marks = ", ".join("?" * len(not_judged))
+    def next_new(self) -> Record | None:
+        """The oldest message that was never tried."""
         row = self._db.execute(
-            "SELECT id FROM messages WHERE state != 'waiting' AND verdict NOT NULL "
-            f"AND reason NOT IN ({marks}) ORDER BY number DESC LIMIT 1",
-            not_judged,
+            f"{_RECORD} WHERE state = 'waiting' AND attempts = 0 ORDER BY number"
         ).fetchone()
-        return row[0] if row else None
+        return _record(row) if row else None
+
+    def last_judged(self, *not_judged: str) -> list[str]:
+        """The newest messages that could be read. The reasons given say one wasn't."""
+        marks = ", ".join("?" * len(not_judged))
+        rows = self._db.execute(
+            "SELECT id FROM messages WHERE verdict NOT NULL "
+            f"AND reason NOT IN ({marks}) ORDER BY number DESC LIMIT 3",
+            not_judged,
+        )
+        return [row[0] for row in rows]
 
     # These four change only a message that is still waiting.
     # They return whether it was.
@@ -206,20 +236,12 @@ class Database:
         return self._update_waiting(message_id, "tries = tries - 1")
 
     def leave(self, message_id: str, decision: Decision) -> bool:
-        """LEFT, or LEAVING if the app ever tried to move it."""
-        return self._update_waiting(
-            message_id,
-            "state = iif(move_started_at IS NULL, 'left', 'leaving'), " + _DECISION,
-            **_decision(decision),
-        )
+        return self._decide(message_id, State.LEFT, decision)
 
     def start_move(self, message_id: str, decision: Decision) -> bool:
         """This comes before the change in the mailbox, so that it can be undone."""
-        return self._update_waiting(
-            message_id,
-            "state = 'moving', move_started_at = coalesce(move_started_at, :now), "
-            + _DECISION,
-            **_decision(decision),
+        return self._decide(
+            message_id, State.MOVING, decision, ", move_started_at = :now"
         )
 
     def start_undo(self, message_id: str) -> None:
@@ -235,6 +257,17 @@ class Database:
             self._db.execute(
                 "UPDATE messages SET state = ? WHERE id = ?", (state, message_id)
             )
+
+    def _decide(self, message_id, state: State, decision: Decision, more="") -> bool:
+        return self._update_waiting(
+            message_id,
+            "state = :state, verdict = :verdict, reason = :reason, decided_at = :now"
+            + more,
+            state=state,
+            verdict=decision.verdict,
+            reason=decision.reason,
+            now=_now(),
+        )
 
     def _update_waiting(self, message_id: str, changes: str, **values: str) -> bool:
         with self._db:
@@ -281,13 +314,6 @@ class Database:
             "SELECT value FROM settings WHERE name = ?", (name,)
         ).fetchone()
         return row[0] if row else None
-
-
-_DECISION = "verdict = :verdict, reason = :reason, decided_at = :now"
-
-
-def _decision(decision: Decision) -> dict[str, str]:
-    return {"verdict": decision.verdict, "reason": decision.reason, "now": _now()}
 
 
 def _refuse_link(path: Path) -> None:

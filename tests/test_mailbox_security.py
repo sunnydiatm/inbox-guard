@@ -2,6 +2,7 @@
 
 import logging
 import os
+import random
 import sqlite3
 import stat
 import threading
@@ -122,6 +123,7 @@ def test_a_replaced_table_does_not_switch_moving_on(tmp_path, schema):
     folder.mkdir()
     other = sqlite3.connect(folder / database.FILE)
     other.execute(schema)
+    other.execute(f"PRAGMA user_version = {database.VERSION}")
     if "value" in schema and "TABLE" in schema:
         other.execute("INSERT INTO settings VALUES (?, ?)", (MOVING, MOVING_ON.upper()))
     other.commit()
@@ -357,6 +359,47 @@ def test_a_mailbox_that_limits_reading_costs_no_email_its_check(db):
     assert db.get("m1").verdict == "filter"
 
 
+def test_mail_found_by_time_is_never_moved(tmp_path):
+    """Random rounds with gaps in the history, errors and crashes."""
+
+    class Crash(BaseException):
+        pass
+
+    for seed in range(15):
+        rnd = random.Random(seed)
+        folder = tmp_path / str(seed)
+        db, mailbox, rescued = Database(folder), FakeMailbox(), set()
+        switch_on(db)
+        guard = Guard(mailbox, db, lambda _: FILTERED, lambda: True)
+        guard.check_mail()
+        for step in range(15):
+            for number in range(rnd.randint(0, 3)):
+                message_id = f"m{step}-{number}"
+                if rnd.random() < 0.5:
+                    mailbox.arrive_as_spam(message_id)
+                    mailbox.user_adds(message_id, INBOX)
+                    rescued.add(message_id)
+                else:
+                    mailbox.arrive(message_id)
+            if rnd.random() < 0.5:
+                mailbox.forget_history()
+            if rescued and rnd.random() < 0.3:
+                mailbox.user_adds(rnd.choice(sorted(rescued)), INBOX)
+            method = rnd.choice(["read", "labels", "write"])
+            if rnd.random() < 0.4:
+                mailbox.fail(method, times=2)
+            elif rnd.random() < 0.6:
+                mailbox.fail(method, rnd.choice(["before", "after"]), Crash())
+            try:
+                guard.check_mail()
+            except Crash:
+                db.close()
+                db = Database(folder)
+                guard = Guard(mailbox, db, lambda _: FILTERED, lambda: True)
+        db.close()
+        assert not {write[0] for write in mailbox.writes()} & rescued
+
+
 # 6. Undo
 
 
@@ -391,7 +434,7 @@ def test_a_stuck_program_costs_no_email_its_tries(db, tmp_path, monkeypatch):
     other = Database(tmp_path / "app")
     with other.change_lock():
         for _ in range(5):
-            assert guard.check_mail()[Outage.DATABASE] == 1
+            assert guard.check_mail()[Outage.BUSY] == 1
     other.close()
     assert db.get("m1").tries == 0
     guard.check_mail()
