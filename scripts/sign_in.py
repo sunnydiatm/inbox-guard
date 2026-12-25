@@ -11,8 +11,14 @@ import sys
 
 if __name__ == "__main__":
     # Ctrl+C can come at any time, even while something is imported. A traceback would
-    # show where this folder is, so there is never one.
-    sys.excepthook = lambda *_: print("Stopped.", file=sys.stderr)
+    # show where this folder is, so there is never one. An error's text could hold
+    # anything, so only its type is named.
+    def show(kind, *_):
+        stopped = issubclass(kind, KeyboardInterrupt)
+        text = "Stopped." if stopped else f"It failed unexpectedly: {kind.__name__}."
+        print(text, file=sys.stderr)
+
+    sys.excepthook = show
     sys.unraisablehook = lambda *_: None
 
 import argparse

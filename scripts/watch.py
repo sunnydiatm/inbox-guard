@@ -12,8 +12,14 @@ import sys
 
 if __name__ == "__main__":
     # Ctrl+C can come at any time, even while something is imported. A traceback would
-    # show where this folder is, so there is never one.
-    sys.excepthook = lambda *_: print("Stopped.", file=sys.stderr)
+    # show where this folder is, so there is never one. An error's text could hold
+    # anything, so only its type is named.
+    def show(kind, *_):
+        stopped = issubclass(kind, KeyboardInterrupt)
+        text = "Stopped." if stopped else f"It failed unexpectedly: {kind.__name__}."
+        print(text, file=sys.stderr)
+
+    sys.excepthook = show
     sys.unraisablehook = lambda *_: None
 
 import argparse
@@ -27,7 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from inbox_guard.database import Database, State, WrongVersion
+from inbox_guard.database import Database, Record, State, WrongVersion
 from inbox_guard.gmail_mailbox import GmailMailbox
 from inbox_guard.google_http import GoogleError, Problem
 from inbox_guard.google_sign_in import access_token
@@ -54,7 +60,8 @@ MOVING_IS_ON = (
     "Moving mail is switched on, but this version can only watch, so it doesn't run."
 )
 DATABASE_FAILED = (
-    "The app's folder or its database can't be used. Check that the disk isn't full."
+    "The app's folder or its database can't be used. Check that the disk isn't full, "
+    "and that you can open the folder."
 )
 WRONG_VERSION = (
     "The database is from another version of this app. If you have a newer version, "
@@ -87,12 +94,13 @@ class CountingGuard(Guard):
         self.outcomes: Counter[str] = Counter()
         return super().check_mail()
 
-    def _report(self, message_id: str, seen: Counter[str]) -> None:
-        super()._report(message_id, seen)
-        record = self._database.get(message_id)
+    def _try(self, record: Record) -> Outage | None:
+        outage = super()._try(record)
+        record = self._database.get(record.id)
         self.outcomes[outcome(record.verdict, record.reason, record.never_move)] += 1
         if self.outcomes.total() % PROGRESS_EVERY == 0:
             say_now(f"Done in this round: {self.done()}. Waiting: {self.waiting()}.")
+        return outage
 
     def done(self) -> int:
         return self.outcomes.total() - self.outcomes[WAITING]

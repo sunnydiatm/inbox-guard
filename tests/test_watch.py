@@ -312,6 +312,17 @@ def test_mail_after_a_gap_is_not_called_filtered(started, capsys):
     assert GAP_NOTE in output
 
 
+def test_no_start_if_the_folder_cannot_be_read(inbox, model, monkeypatch, capsys):
+    closed = database.FOLDER.parent / "closed"
+    closed.mkdir(mode=0)
+    monkeypatch.setattr(database, "FOLDER", closed / "app")
+    try:
+        assert watch.main([]) == 1
+    finally:
+        closed.chmod(0o700)
+    assert "Not started. The app's folder" in capsys.readouterr().out
+
+
 def test_no_start_if_the_folder_is_a_link(inbox, model, tmp_path, capsys):
     database.FOLDER.symlink_to(tmp_path)
     assert watch.main([]) == 1
@@ -405,6 +416,31 @@ def test_emails_that_fail_while_the_model_works(started, model, monkeypatch, cap
     output = capsys.readouterr().out
     assert sum(map(int, re.findall(r"Not checked: (\d+)", output))) == 8
     assert {record.verdict for record in records().values()} == {"unsure"}
+
+
+def test_such_emails_do_not_hold_up_others(started, rounds, monkeypatch, capsys):
+    check = local_model.check_model
+
+    def fails_on_spam(raw):
+        if raw == SPAM:
+            raise local_model.ModelError(local_model.Problem.UNREACHABLE)
+        return check(raw)
+
+    monkeypatch.setattr(local_model, "check_model", fails_on_spam)
+
+    def arrive():
+        for number in range(20):
+            started.arrive(f"bad{number}", SPAM)
+        started.arrive("good")
+
+    def first_round_is_done():
+        assert verdicts()["good"] == "unsure"
+
+    waited = rounds(arrive, first_round_is_done, *[lambda: None] * 15)
+    assert set(waited) == {5}
+    output = capsys.readouterr().out
+    assert "can't be used" not in output and "tries again in" not in output
+    assert set(verdicts().values()) == {"unsure"}  # all are given up in the end
 
 
 def test_another_program_that_takes_too_long(started, monkeypatch, capsys):

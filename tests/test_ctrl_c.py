@@ -1,4 +1,4 @@
-"""Ctrl+C while a script is still starting. A traceback would show the home folder."""
+"""Ctrl+C or an error while a script starts. A traceback would show the home folder."""
 
 import os
 import subprocess
@@ -21,7 +21,7 @@ class Loud:
 def stop(name, *rest):
     if name == {name!r}:
         Loud()
-        raise KeyboardInterrupt("CANARY")
+        raise {error}("CANARY")
     return real(name, *rest)
 
 builtins.__import__ = stop
@@ -29,16 +29,24 @@ runpy.run_path({file!r}, run_name="__main__")
 """
 
 
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        ("KeyboardInterrupt", "Stopped.\n"),
+        ("RuntimeError", "It failed unexpectedly: RuntimeError.\n"),
+    ],
+)
 @pytest.mark.parametrize("name", ["argparse", "inbox_guard.google_http"])
 @pytest.mark.parametrize("script", ["sign_in.py", "watch.py"])
-def test_no_traceback_during_the_imports(tmp_path, script, name):
+def test_no_traceback_during_the_imports(tmp_path, script, name, error, text):
     file = str(ROOT / "scripts" / script)
+    code = INTERRUPTED.format(name=name, file=file, error=error)
     done = subprocess.run(
-        [sys.executable, "-c", INTERRUPTED.format(name=name, file=file)],
+        [sys.executable, "-c", code],
         env=os.environ | {"HOME": str(tmp_path)},
         capture_output=True,
         text=True,
     )
     assert done.returncode != 0
-    assert (done.stdout, done.stderr) == ("", "Stopped.\n")
+    assert (done.stdout, done.stderr) == ("", text)
     assert not list(tmp_path.iterdir())

@@ -97,7 +97,7 @@ project, and leave the window open:
 caffeinate -i uv run python scripts/watch.py
 ```
 
-It checks every 5 minutes. Only email that arrives after the first start counts. `caffeinate -i` keeps the Mac awake while it runs, but
+It checks every 5 minutes. Only email that arrives after it has said "The first start worked" counts. `caffeinate -i` keeps the Mac awake while it runs, but
 closing the lid still puts it to sleep. That is fine: it goes on after the Mac wakes.
 
 **If something is wrong**, it says what to do:

@@ -60,8 +60,15 @@ def outcome(verdict: str | None, reason: str | None, never_move: int) -> str:
 def _rows() -> list[Row]:
     """All messages, oldest first. Raises sqlite3.Error."""
     path = database.FOLDER.expanduser() / database.FILE
-    if not path.exists():
+    readable = True
+    try:
+        path.stat()  # path.exists() is also false if the folder can't be read
+    except FileNotFoundError:
         return []
+    except OSError:
+        readable = False
+    if not readable:
+        raise sqlite3.OperationalError("the app's folder can't be read")
     # This way SQLite doesn't create the file.
     address = f"{path.absolute().as_uri()}?mode=rw"
     wait = database.LOCKED_SECONDS
