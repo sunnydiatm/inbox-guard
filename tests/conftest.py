@@ -6,7 +6,14 @@ import sys
 import pytest
 from fake_google import GMAIL, OAUTH, FakeGoogle, make_certificate
 
-from inbox_guard import datasets, gmail, google_http, google_sign_in, local_model
+from inbox_guard import (
+    database,
+    datasets,
+    gmail,
+    google_http,
+    google_sign_in,
+    local_model,
+)
 from scripts import score_final
 
 # Programs that open a browser. "open" and "osascript" are the ones on a Mac.
@@ -67,6 +74,24 @@ def no_real_final_test_set(monkeypatch):
         return load(split, root, files, *rest)
 
     monkeypatch.setattr(datasets, "_load", load_unless_real)
+
+
+@pytest.fixture(autouse=True)
+def no_real_database(monkeypatch, tmp_path):
+    """Tests never open the app's real database in the home folder."""
+    monkeypatch.setattr(database, "FOLDER", tmp_path / "app")
+
+
+@pytest.fixture(autouse=True)
+def no_waiting_for_the_disk(monkeypatch):
+    """Only a power cut needs it, and no test has one. It is most of the time."""
+    safe = database.Database._survive_power_cuts
+
+    def fast(self):
+        safe(self)
+        self._db.execute("PRAGMA synchronous = OFF")
+
+    monkeypatch.setattr(database.Database, "_survive_power_cuts", fast)
 
 
 @pytest.fixture(autouse=True)
